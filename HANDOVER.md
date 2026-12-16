@@ -24,11 +24,13 @@ Confirmed live in the test tenant:
 - From the web UI (M2, 2026-12-16): Build, metadata-only Publish, and **Force upload** on
   Rectangle, i.e. a new content version on an existing app (content first, then the
   metadata PATCH), with live log, stages and progress bars. Dark mode checked.
+- From the web UI (M3, 2026-12-16): editing + Publish of the description, a new pkg
+  postinstall script, assignments changed via group search, payload upload (drag & drop),
+  and a **new installer version** on the existing Rectangle app (source switched to
+  2.0.5 via upload → new content version + detection info). Rectangle is on 2.0.5 in the
+  test tenant now.
 
 Not yet verified:
-- A **real package update with a new installer version** (e.g. Rectangle 2.0.6 → newer):
-  the upload path to an existing app is confirmed (force upload), but not the version
-  change, i.e. new detection info (`primaryBundleVersion`/`includedApps`) reaching devices.
 - Uploads over 1 GB that run long enough to need the upload link renewed (`renewUpload`).
 - Re-wrapping a vendor pkg *with* added files on a live tenant (unit-tested only).
 - Detection for a pkg without any `.app` (falls back to the pkg identifier).
@@ -152,7 +154,14 @@ drop; script editor (new from template / upload / edit, scripts/ folder only); g
 combobox (signed in) or free text; signing per project. "Review & save" shows unified diffs
 of recipe.yaml and scripts plus validation; Save writes scripts + recipe together.
 Checked: tests (incl. byte-identical round trip of the real recipes through the JS
-conversion); not yet clicked through in a browser.
+conversion) and by the user in the browser against the test tenant (see Status).
+
+Alpine pitfalls hit in M3 (keep in mind for M4+):
+- `Alpine.raw()` in computed state hides reads, so it never updates (test guards it).
+- Boolean attributes are only removed for false/null/undefined: `x || list.length` (0) or
+  `a || b` ("") keeps `disabled`/`open` set (test guards `:disabled`, `:open`, ...).
+- Push an object into a reactive array, then mutate `arr[arr.length - 1]` (the reactive
+  copy), never the plain object you pushed; remove items by id. Not covered by a test.
 
 **Next: M4 (new-package wizard):** "+ New package" → choose/upload installer → inspect
 (`sources.open_source` as a job: DMG mount / pkg expand can take a while) → prefill name,
