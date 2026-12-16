@@ -206,7 +206,9 @@ function macosView() {
       this.editing = false;
       this.draft = null;
     },
-    recipeOut() { return macosRecipeFromDraft(Alpine.raw(this.draft), this.detail.recipe); },
+    // Reads the draft through Alpine's reactive proxy on purpose: `dirty` (and the Save button)
+    // must re-evaluate whenever any field changes; unwrapping it (Alpine raw) would hide those reads.
+    recipeOut() { return macosRecipeFromDraft(this.draft, this.detail.recipe); },
     changedScripts() {
       const out = {};
       for (const [rel, content] of Object.entries(this.scriptDrafts)) {

@@ -197,6 +197,12 @@ class SyntaxTest(unittest.TestCase):
         self.assertTrue(files)
         jsc("".join(f"checkSyntax({json.dumps(str(p))});\n" for p in files))
 
+    def test_no_alpine_raw_in_platform_modules(self):
+        # Alpine.raw() bypasses change tracking: computed state like `dirty` (which enables
+        # "Review & save") then never updates. That bug shipped once in M3.
+        for path in (STATIC / "platform").glob("*.js"):
+            self.assertNotIn("Alpine.raw(", path.read_text(), path.name)
+
     def test_alpine_expressions_parse(self):
         parser = _Attrs()
         parser.feed((STATIC / "index.html").read_text())
