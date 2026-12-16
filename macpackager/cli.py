@@ -184,7 +184,7 @@ def cmd_ui(args) -> None:
     try:
         from .web.server import serve
     except ImportError as exc:
-        raise PackagingError(f"web UI dependencies are missing ({exc.name}): pip install -e '.[web]'")
+        raise PackagingError(f"web UI dependencies are missing ({exc.name}): run 'uv sync'")
     serve(projects_dir(Path(args.projects_dir) if args.projects_dir else None), port=args.port,
           open_browser=not args.no_browser)
 

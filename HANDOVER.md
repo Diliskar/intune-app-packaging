@@ -39,9 +39,10 @@ Not yet verified:
 
 - macOS 26, **Python 3.14** from python.org (`/usr/local/bin/python3.14`, OpenSSL 3.5).
   The project requires Python >= 3.12. The old Xcode CLT Python 3.9 is no longer used.
-- venv at `.venv` (`pip install -e '.[web,dev]'`). Dependencies: cryptography, msal,
-  requests, PyYAML, ruamel.yaml; extra `web`: fastapi, uvicorn, python-multipart;
-  extra `dev`: httpx (for FastAPI's TestClient).
+- **uv** manages the environment: `.python-version` (3.14), `uv.lock` (committed), `.venv`
+  created by `uv sync`. Add dependencies with `uv add <pkg>` (dev-only: `uv add --dev`).
+  Dependencies: cryptography, msal, requests, PyYAML, ruamel.yaml, fastapi, uvicorn,
+  python-multipart; dev group: httpx (FastAPI's TestClient).
 - No Homebrew. macOS has no `timeout` command; to guard against hanging tests, use
   `faulthandler.dump_traceback_later`.
 - Auth: environment variables `MACPKG_TENANT_ID` and `MACPKG_CLIENT_ID` (plus an optional
@@ -55,8 +56,9 @@ Not yet verified:
   purpose. Local projects: `projects/rectangle`, `projects/chrome`.
 
 ```sh
-source .venv/bin/activate
-python -m unittest discover -s tests      # 47 tests, ~6 s, builds real pkgs
+uv sync
+uv run python -m unittest discover -s tests      # 47 tests, ~8 s, builds real pkgs
+uv run macpackager ui
 ```
 
 ## Code map

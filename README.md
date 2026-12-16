@@ -7,15 +7,16 @@ See [PLAN.md](PLAN.md) for the design and roadmap.
 ## Setup
 
 Requires macOS with the Xcode Command Line Tools (`xcode-select --install`, for
-`pkgbuild`/`productbuild`) and Python 3.12 or newer (e.g. the python.org installer).
+`pkgbuild`/`productbuild`) and [uv](https://docs.astral.sh/uv/). The Python version is
+pinned in `.python-version` (3.14); uv uses an installed one or downloads it.
 
 ```sh
-python3.14 -m venv .venv
-.venv/bin/pip install --upgrade pip
-.venv/bin/pip install -e '.[web,dev]'      # '.' alone is enough for the CLI
-source .venv/bin/activate
-python -m unittest discover -s tests -v     # offline tests (builds real pkgs)
+uv sync                                         # creates .venv from uv.lock (incl. dev tools)
+uv run python -m unittest discover -s tests -v  # offline tests (builds real pkgs)
+uv run macpackager --help                       # or: source .venv/bin/activate
 ```
+
+Without uv: `python3 -m venv .venv && .venv/bin/pip install -e .` (Python 3.12+).
 
 ### Intune app registration (once per tenant)
 
@@ -61,11 +62,11 @@ See [examples/firefox/recipe.yaml](examples/firefox/recipe.yaml) for a full reci
 ## Web UI (in development)
 
 ```sh
-macpackager ui                 # starts on http://127.0.0.1:8765 and opens the browser
+uv run macpackager ui          # starts on http://127.0.0.1:8765 and opens the browser
 ```
 
 It only listens on localhost. The printed link contains a one-time token for this run;
-other browser tabs or sites can't use the API without it. Needs `pip install -e '.[web]'`.
+other browser tabs or sites can't use the API without it.
 
 ## Signing
 

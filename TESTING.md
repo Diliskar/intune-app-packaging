@@ -19,7 +19,7 @@ passthrough and a large upload split into many blocks.
 ## 1. Environment
 ```sh
 cd ~/projects/intune-app-packaging
-source .venv/bin/activate
+uv sync && source .venv/bin/activate   # or prefix commands with `uv run`
 export MACPKG_TENANT_ID=<tenant>.onmicrosoft.com
 export MACPKG_CLIENT_ID=<application-id>
 ```

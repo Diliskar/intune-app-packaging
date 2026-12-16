@@ -70,7 +70,7 @@ Why this split:
 - A **local web UI** is quicker to build than SwiftUI. It can later run as a small
   internal service, and the UI and Graph layers carry over if Windows support is added.
   If a native Mac app is wanted later, the engine can be bundled behind a SwiftUI shell.
-- It only needs tools that ship with macOS plus four pip packages.
+- It only needs tools that ship with macOS plus a handful of Python packages (managed with uv).
 
 ### Projects are folders ("recipes")
 
@@ -137,7 +137,7 @@ group names.
 | Topic | Decision |
 |---|---|
 | Frontend | Plain HTML/JS + **Alpine.js** vendored in the repo, served by FastAPI from `macpackager/web/static/`. No Node, no build step. The REST/SSE API is the contract, so a React rewrite later would only replace `static/`. |
-| Backend | **FastAPI + uvicorn** as an optional extra (`pip install -e '.[web]'`). Python >= 3.12 (3.14 in use). |
+| Backend | **FastAPI + uvicorn** (regular dependencies). Python >= 3.12 (3.14 in use), environment managed with **uv**. |
 | Hosting | Localhost only (`127.0.0.1`), single user, the existing MSAL sign-in. Shared hosting is not planned yet. |
 | Scope v1 | Project list (open, edit, build, publish existing recipes) + new-package wizard + live log. The update flow stays phase 2. |
 | Source pick | Server-side path field with a file browser (no copying of big installers) **and** drag & drop upload into `projects/<name>/source/`. |
