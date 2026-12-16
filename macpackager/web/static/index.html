@@ -115,7 +115,7 @@
               <div class="actions" x-show="editing">
                 <span class="muted small unsaved" x-show="dirty">unsaved changes</span>
                 <button @click="cancelEdit()">Cancel</button>
-                <button class="primary" :disabled="!dirty || uploads.length" @click="openReview()">Review &amp; save</button>
+                <button class="primary" :disabled="!dirty || uploads.length > 0" @click="openReview()">Review &amp; save</button>
               </div>
             </div>
             <div class="action-options" x-show="!editing">
@@ -266,7 +266,7 @@
                       <button type="button" class="small" @click="chooseIcon()">Choose…</button>
                       <button type="button" class="small" x-show="draft.intune.icon" @click="draft.intune.icon = ''">Use app icon</button>
                     </div></div>
-                  <details class="more" :open="draft.intune.developer || draft.intune.owner || draft.intune.notes || draft.intune.informationUrl || draft.intune.privacyUrl">
+                  <details class="more" :open="!!(draft.intune.developer || draft.intune.owner || draft.intune.notes || draft.intune.informationUrl || draft.intune.privacyUrl)">
                     <summary>More details</summary>
                     <div class="field-row">
                       <label class="field"><span>Developer</span><input type="text" x-model="draft.intune.developer"></label>

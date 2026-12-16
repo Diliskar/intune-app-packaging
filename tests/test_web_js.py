@@ -203,6 +203,26 @@ class SyntaxTest(unittest.TestCase):
         for path in (STATIC / "platform").glob("*.js"):
             self.assertNotIn("Alpine.raw(", path.read_text(), path.name)
 
+    def test_boolean_attribute_bindings_are_booleans(self):
+        # Alpine only removes a boolean attribute (disabled, open, ...) for false/null/undefined:
+        # `x || list.length` yields 0 and `a || b` yields "" -> the attribute stays set.
+        # That kept "Review & save" disabled once. Require explicit booleans.
+        parser = _Attrs()
+        parser.feed((STATIC / "index.html").read_text())
+        boolean_attrs = {":disabled", ":checked", ":open", ":required", ":readonly", ":selected", ":hidden"}
+        for line, key, expr in parser.exprs:
+            if key not in boolean_attrs:
+                continue
+            with self.subTest(line=line, expr=expr):
+                self.assertNotRegex(expr, r"\.length\s*(\|\||&&|\)|$)", "compare .length explicitly (> 0)")
+                wrapped = expr.startswith("!!(") and expr.endswith(")")
+                if not wrapped and ("||" in expr or "&&" in expr):
+                    # every operand must be visibly boolean: !x, !!x, comparisons, or known boolean names
+                    for operand in re.split(r"\|\||&&", expr):
+                        operand = operand.strip()
+                        self.assertRegex(operand, r"^(!|\(|.*(===|!==|>|<|>=|<=)|busy$|saving$|\$store\.\w+\.\w+$)",
+                                         f"operand {operand!r} may not be a boolean; wrap it in !!(...)")
+
     def test_alpine_expressions_parse(self):
         parser = _Attrs()
         parser.feed((STATIC / "index.html").read_text())
