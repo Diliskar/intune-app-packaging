@@ -177,8 +177,8 @@ document.addEventListener("alpine:init", () => {
     _progress(e) {
       let t = this.tasks.find((x) => x.stage === e.stage && !x.finished);
       if (!t) {
-        t = { stage: e.stage, done: 0, total: e.total, started: e.ts, finished: false, rate: 0 };
-        this.tasks.push(t);
+        this.tasks.push({ stage: e.stage, done: 0, total: e.total, started: e.ts, finished: false, rate: 0 });
+        t = this.tasks[this.tasks.length - 1];  // the reactive copy, so updates render
       }
       t.done = e.done;
       t.total = e.total;
@@ -232,6 +232,12 @@ function appShell() {
         const saved = localStorage.getItem("macpkg.platform");
         if (saved && this.info?.platforms.some((p) => p.id === saved)) this.platform = saved;
       } catch { /* storage unavailable */ }
+      // A file dropped outside a drop zone would make the browser navigate away from the app.
+      window.addEventListener("dragover", (ev) => ev.preventDefault());
+      window.addEventListener("drop", (ev) => {
+        ev.preventDefault();
+        if (ev.dataTransfer?.files?.length) Alpine.store("toast").show("Drop files onto the payload area (Edit → 2 Payload).");
+      });
       await Alpine.store("auth").refresh();
       await Alpine.store("console").resumeActive();
       setInterval(() => Alpine.store("auth").refresh(), 5 * 60 * 1000);

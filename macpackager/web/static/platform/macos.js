@@ -249,8 +249,11 @@ function macosView() {
     async uploadOne(kind, file) {
       const url = (overwrite) => `/api/macos/projects/${encodeURIComponent(this.selected)}/upload?kind=${kind}` +
         (overwrite ? "&overwrite=true" : "");
-      const entry = { name: file.name, loaded: 0, total: file.size };
-      this.uploads.push(entry);
+      // Mutate the entry through the reactive array (not the plain object we pushed),
+      // otherwise Alpine never sees the progress, nor the removal.
+      const id = Math.random();
+      this.uploads.push({ id, name: file.name, loaded: 0, total: file.size });
+      const entry = this.uploads[this.uploads.length - 1];
       const progress = (loaded, total) => { entry.loaded = loaded; entry.total = total; };
       try {
         try {
@@ -263,7 +266,7 @@ function macosView() {
         Alpine.store("toast").error(`Upload of ${file.name} failed: ${e.message}`);
         return null;
       } finally {
-        this.uploads = this.uploads.filter((u) => u !== entry);
+        this.uploads = this.uploads.filter((u) => u.id !== id);
       }
     },
     pickFiles(accept, multiple = false) {
