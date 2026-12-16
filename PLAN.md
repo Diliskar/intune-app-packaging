@@ -1,0 +1,216 @@
+# macOS App Packaging & Intune Publishing — Plan
+
+## 1. Goal
+
+Replace the JAMF Pro "upload a package, done" experience with a tool that lets a
+Mac admin:
+
+1. start from a vendor installer (`.dmg`, `.pkg` or `.app`),
+2. add any files (plists, config profiles, scripts, licence files…) Composer-style,
+3. build a deployable package,
+4. create the app in Intune, upload it and set assignments without opening the portal,
+5. *(phase 2)* pick an existing Intune app and push a new version of it.
+
+macOS only for now; Windows (Win32/.intunewin) is a possible later addition.
+
+## 2. Key decisions
+
+### Output format: always `.pkg`
+
+| | PKG | DMG |
+|---|---|---|
+| Arbitrary files at arbitrary paths | ✅ | ❌ (Intune only copies the `.app` to /Applications) |
+| Pre/postinstall scripts inside the package | ✅ | ❌ |
+| Intune pre/post scripts (agent-run) | ✅ macOS PKG app type | ✅ |
+| Combine a vendor pkg + own files | ✅ (distribution archive) | ❌ |
+| Install receipts (`pkgutil --pkgs`) | ✅ | ❌ |
+
+A DMG can only install an app, so it can't do what Composer does. **The tool always
+produces a flat distribution `.pkg`**, whatever the input was.
+
+### Intune app type: "macOS app (PKG)" (`macOSPkgApp`)
+
+| Type | Graph type | Notes |
+|---|---|---|
+| **macOS app (PKG)** | `macOSPkgApp` | Unsigned pkgs allowed, Intune pre/post install scripts, detection by bundle id/version. **Use this.** |
+| macOS LOB app | `macOSLobApp` | Needs a signed distribution pkg, no scripts. The old route. |
+| macOS app (DMG) | `macOSDmgApp` | App-only, see above. |
+
+Signing with the organisation's *Developer ID Installer* certificate is optional. A
+global setting (`macpackager config signing --default on`) signs every package by default,
+and each project can opt in or out (`signing.enabled` in the recipe; `--sign`/`--no-sign`
+per build). Vendor pkgs that are passed through are never re-signed. In the UI this becomes
+a global setting plus a per-package "Sign package" toggle on the Review step.
+
+### Stack: Python engine + CLI now, local web UI next
+
+```
+┌──────────────────────────────┐
+│  Web UI (browser, localhost) │   phase 1b: wizard + project list
+└──────────────┬───────────────┘
+               │ REST + server-sent events (build/upload progress)
+┌──────────────▼───────────────┐
+│  API (FastAPI)               │   thin layer, no packaging logic
+└──────────────┬───────────────┘
+┌──────────────▼───────────────────────────────────────────────┐
+│  Engine (macpackager)                         ← PoC is here   │
+│  sources.py   inspect dmg/app/pkg, bundle ids, versions, icon │
+│  builder.py   staging root, files, scripts, pkgbuild/product… │
+│  project.py   recipe.yaml model                               │
+│  intune/      auth (MSAL) · graph · encrypt · upload · assign │
+└──────────────┬───────────────────────────────┬───────────────┘
+               │ pkgbuild/productbuild/pkgutil │ Microsoft Graph (beta)
+               ▼ hdiutil/ditto/sips            ▼
+          macOS tooling                    Intune tenant
+```
+
+Why this split:
+- **All logic lives in the engine.** The CLI and the UI both call it, so anything you
+  can click you can also script (CI, scheduled runs).
+- A **local web UI** is quicker to build than SwiftUI. It can later run as a small
+  internal service, and the UI and Graph layers carry over if Windows support is added.
+  If a native Mac app is wanted later, the engine can be bundled behind a SwiftUI shell.
+- It only needs tools that ship with macOS plus four pip packages.
+
+### Projects are folders ("recipes")
+
+Each app is a folder that you can keep in git:
+
+```
+projects/firefox/
+├── recipe.yaml        source, identifier, files, scripts, Intune metadata, assignments, appId
+├── files/             things to drop into the package
+├── scripts/           pkg pre/postinstall and/or Intune pre/post scripts
+└── dist/              build output (git-ignored)
+```
+
+Storing `appId` in the recipe after the first publish is what makes **updates** simple
+later: swap the source file, build, publish → new content version on the same app.
+
+## 3. Packaging logic
+
+| Input | What's built |
+|---|---|
+| `.app` / `.dmg` containing an `.app` | Component pkg: the `.app` goes to `/Applications` with bundle relocation **off**, plus your files and scripts. This is wrapped in a distribution pkg. |
+| `.pkg` / `.dmg` containing a `.pkg`, **no changes** | Vendor pkg passed through byte-for-byte, so the vendor signature is kept. |
+| `.pkg`, **with changes** | The vendor pkg is expanded and its components re-flattened. Your component (files and scripts) is added **after** them, and everything is wrapped in a new distribution. The vendor signature is lost, which `macOSPkgApp` accepts. Vendor `Distribution` install checks are dropped too. |
+
+Some details that matter:
+- `BundleIsRelocatable = false`. Without it, Installer "follows" a stray copy of the
+  app (for example in ~/Downloads) and updates that copy instead.
+- Ownership `root:wheel` (`--ownership recommended`). Intermediate folders are forced
+  to 755 so a restrictive umask can't break `/Applications` or `/Library` permissions.
+- Detection info (`primaryBundleId`, `includedApps`) is read from the app's
+  Info.plist or from the pkg's `PackageInfo`, so there's no manual typing.
+- The app icon is pulled from the `.icns` and converted to PNG for Company Portal.
+
+Two kinds of scripts are kept separate on purpose, both in the recipe and later in the UI:
+- **pkg scripts** (`scripts.preinstall/postinstall`) are run by macOS Installer and
+  travel with the package. Use them for anything the payload depends on.
+- **Intune scripts** (`intune.preInstallScript/postInstallScript`) are run by the
+  Intune agent around the install. Use them for tenant-specific steps.
+
+## 4. Intune upload flow (implemented)
+
+1. `POST /deviceAppManagement/mobileApps` creates a `macOSPkgApp` with its metadata,
+   detection info, min OS, scripts and icon (or `PATCH` if `appId` is set).
+2. `POST …/microsoft.graph.macOSPkgApp/contentVersions`
+3. Encrypt the pkg: AES-256-CBC + HMAC-SHA256, `ProfileVersion1`.
+4. `POST …/contentVersions/{v}/files` with name, size and encrypted size, then poll
+   until `azureStorageUriRequestSuccess`.
+5. Upload 6 MiB blocks and a block list to the Azure SAS URI. The URI is renewed
+   via `renewUpload` on long uploads.
+6. `POST …/files/{f}/commit` with `fileEncryptionInfo`, then poll until `commitFileSuccess`.
+7. `PATCH mobileApps/{id}` with `committedContentVersion`.
+8. `POST mobileApps/{id}/assign` with required/available/uninstall, groups by
+   name or id, `allDevices`/`allUsers` and exclusions. **This replaces all existing
+   assignments**, so the recipe is the source of truth.
+
+Auth uses MSAL: device code sign-in for admins, or client credentials for automation.
+Permissions: `DeviceManagementApps.ReadWrite.All`, and `Group.Read.All` to resolve
+group names.
+
+## 5. UI design (phase 1b)
+
+A wizard for new apps, a project list for existing ones. Each step maps 1:1 to a
+recipe section, so the UI is really an editor for `recipe.yaml` plus Build/Publish buttons.
+
+```
+┌ macpackager ───────────────────────────────────────────────────────────────┐
+│ Projects            │  New package                                         │
+│ ─────────           │  ① Source  ② Payload  ③ Scripts  ④ Intune  ⑤ Assign  ⑥ Review │
+│ ● Firefox  134.0  ✓ │ ┌──────────────────────────────────────────────────┐ │
+│ ● Zoom     6.3.1  ✓ │ │   Drop a .dmg / .pkg / .app here, or Browse…     │ │
+│ ● Slack    4.41   ! │ └──────────────────────────────────────────────────┘ │
+│                     │  Detected:  Firefox.app                              │
+│ [+ New package]     │    Bundle ID   org.mozilla.firefox                   │
+│                     │    Version     134.0          [icon]                 │
+│                     │    Type        App in DMG → will be built as PKG     │
+└─────────────────────┴──────────────────────────────────────────────────────┘
+```
+
+**② Payload (Composer-style)**: a target-filesystem tree with drag & drop.
+```
+  Target filesystem                          │ Selected: policies.json
+  ▾ /                                        │  Source  ~/proj/files/policies.json
+    ▾ Applications                           │  Dest    /Applications/Firefox.app/
+      ▸ Firefox.app            (from source) │          Contents/Resources/distribution/
+    ▾ Library                                │  Mode    0644   Owner root:wheel
+      ▾ Preferences                          │
+          org.mozilla.firefox.plist  [+added]│  [Remove]
+  [+ Add file…] [+ Add folder…] [+ New plist…]│
+```
+**③ Scripts**: two tabs (*pkg scripts* / *Intune scripts*) with an editor, templates
+(for example "kill running app", "write managed pref", "add Dock item") and a shellcheck
+lint step.
+**④ Intune**: display name, publisher, description, category, min OS, icon,
+"ignore app version" toggle, notes. Prefilled from detection.
+**⑤ Assignments**: group search (Graph), with intent and include/exclude per row.
+**⑥ Review**: a recipe diff and a *Sign package* toggle (prefilled from the global default), then **Build** (shows payload file list and size) and
+**Publish**, with a live log streamed from the engine. When it finishes: a link to the
+app in the Intune portal and the `appId` saved to the recipe.
+
+## 6. Update flow (phase 2, next session)
+
+```
+Projects ▸ Firefox ▸ [Update…]
+  1. Drop new installer → detection shows 134.0 → 135.0 diff
+  2. Payload/scripts carried over from recipe (review/adjust)
+  3. Build → upload as new content version of the SAME app (appId)
+  4. PATCH primaryBundleVersion/includedApps, optionally change assignments
+```
+The engine already supports this when `intune.appId` is set: it PATCHes the metadata
+and uploads a new content version. Still to do for phase 2:
+- **"Import from Intune"**: pick any existing `macOSPkgApp` (`macpackager apps`) and
+  generate a project from it. That covers apps uploaded before this tool existed and
+  those migrated from JAMF.
+- Version history and rollback by keeping the previous dist pkg per version.
+- Assignment changes shown as a diff before they're applied.
+- Optionally, *supersedence-like* behaviour: Intune has no macOS supersedence, so
+  updating in place is the model.
+
+## 7. Roadmap
+
+| Phase | Scope |
+|---|---|
+| **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
+| 1b | Local web UI (FastAPI + single-page frontend): wizard above, live progress, group search. |
+| 2 | Update existing apps, import from Intune, version history. |
+| 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
+| 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
+
+## 8. Things to validate in the test tenant
+
+Confirmed so far: create + upload + icon + Intune scripts + required assignment +
+device install (Rectangle); metadata-only update to an existing app; vendor pkg passthrough (Chrome).
+
+
+- [x] Unsigned distribution pkg installs via `macOSPkgApp`. Confirmed with Rectangle + added plist.
+- [ ] Detection for a pkg **without** an `.app` (config-only). The PoC falls back to
+      the pkg identifier as `bundleId`, so confirm what Intune reports.
+- [ ] Which intents (`available`, `uninstall`) the tenant accepts for `macOSPkgApp`.
+- [ ] Re-wrapped vendor pkgs with complex `Distribution` logic, such as Office or
+      Adobe. Those may need passthrough plus an Intune post-script instead.
+- [ ] `minimumSupportedOperatingSystem` keys accepted on beta (`v13_0`, `v14_0`, `v15_0`, …).
+- [x] Multi-block upload, ~270 MB (Chrome, vendor pkg passthrough, signature kept). Confirmed.
+- [ ] Very large (>1 GB) uploads that run long enough to trigger SAS renewal.

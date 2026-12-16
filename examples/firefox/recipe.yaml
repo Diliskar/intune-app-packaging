@@ -1,0 +1,31 @@
+# Example project: Firefox from the vendor DMG, with an enterprise policy file
+# and a postinstall script. Download the DMG and adjust `source` to try it.
+name: Firefox
+source: ~/Downloads/Firefox 134.0.dmg
+identifier: com.example.pkg.firefox
+
+files:
+  - src: files/policies.json
+    dest: /Applications/Firefox.app/Contents/Resources/distribution/policies.json
+    mode: "0644"
+
+scripts:
+  postinstall: scripts/postinstall.sh
+
+# Uncomment to override the global signing default for this package:
+# signing:
+#   enabled: true
+
+intune:
+  displayName: Mozilla Firefox
+  publisher: Mozilla
+  description: Firefox web browser with company policies.
+  minimumOS: "13.0"
+  ignoreVersionDetection: false
+  # appId: 00000000-0000-0000-0000-000000000000   # set after first publish
+  notes: Built with macpackager
+  assignments:
+    - intent: required
+      group: "Mac - Pilot"
+    - intent: available
+      group: allUsers

@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+.DS_Store
+
+# App projects are tenant-specific (group/app IDs); keep them out of the tool repo.
+projects/
+.macpackager-state.json

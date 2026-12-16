@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "macpackager"
+version = "0.1.0"
+description = "Build macOS packages (Composer-style) and publish them to Microsoft Intune"
+requires-python = ">=3.9"
+dependencies = [
+    "cryptography>=41",
+    "msal>=1.24",
+    "requests>=2.31",
+    "urllib3<2; python_version < \"3.10\"",  # system python 3.9 is built with LibreSSL
+    "PyYAML>=6",
+]
+
+[project.scripts]
+macpackager = "macpackager.cli:main"
+
+[tool.setuptools]
+packages = ["macpackager", "macpackager.intune"]

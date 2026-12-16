@@ -1,0 +1,73 @@
+"""Per-project publish state (<project>/.macpackager-state.json).
+
+Remembers what was last uploaded to Intune, so `publish` can skip rebuilding and
+re-uploading when only metadata (description, scripts, assignments, ...) changed.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from .project import Project
+
+STATE_FILE = ".macpackager-state.json"
+_CHUNK = 1024 * 1024
+
+
+def _hash_path(h, path: Path) -> None:
+    """Hash file contents (and relative names/symlinks for directories, e.g. .app bundles)."""
+    if path.is_file() and not path.is_symlink():
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(_CHUNK), b""):
+                h.update(chunk)
+        return
+    for dirpath, dirnames, filenames in os.walk(path):
+        dirnames.sort()
+        for name in sorted(filenames + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]):
+            p = Path(dirpath) / name
+            h.update(str(p.relative_to(path)).encode() + b"\0")
+            if p.is_symlink():
+                h.update(b"->" + os.readlink(p).encode())
+            else:
+                _hash_path(h, p)
+
+
+def package_fingerprint(project: Project, sign_identity: Optional[str]) -> str:
+    """Hash of every input that changes the built package (not Intune metadata)."""
+    h = hashlib.sha256()
+
+    def field(name: str, value) -> None:
+        h.update(f"{name}={value}\0".encode())
+
+    field("identifier", project.identifier)
+    field("version", project.version)
+    field("app_install_dir", project.app_install_dir)
+    field("sign", sign_identity)
+    field("source", project.source.name)
+    _hash_path(h, project.source)
+    for item in project.files:
+        field("file", f"{item.dest}:{item.mode}")
+        _hash_path(h, item.src)
+    for name, script in (("preinstall", project.preinstall), ("postinstall", project.postinstall)):
+        field(name, bool(script))
+        if script:
+            _hash_path(h, script)
+    return h.hexdigest()
+
+
+def load_state(project: Project) -> dict:
+    path = project.base_dir / STATE_FILE
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_state(project: Project, **values) -> None:
+    state = load_state(project)
+    state.update(values, updated=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")

@@ -1,0 +1,208 @@
+"""Inspect installer sources: .dmg, .app, .pkg.
+
+A source is opened as a context manager because a DMG has to stay mounted
+while the builder copies the app out of it.
+"""
+from __future__ import annotations
+
+import contextlib
+import plistlib
+import shutil
+import tempfile
+import xml.etree.ElementTree as ET
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Iterator, List, Optional
+
+from .util import PackagingError, log, run
+
+
+@dataclass
+class BundleInfo:
+    bundle_id: str
+    version: str
+    install_path: str  # absolute path on the target Mac, e.g. /Applications/Foo.app
+
+    @property
+    def is_top_level_app(self) -> bool:
+        # An .app that is not nested inside another bundle.
+        parts = self.install_path.rstrip("/").split("/")
+        return parts[-1].endswith(".app") and not any(p.endswith(".app") for p in parts[:-1])
+
+
+@dataclass
+class SourceInfo:
+    kind: str  # "app" or "pkg"
+    path: Path  # the .app or .pkg (inside the mounted DMG if the source was one)
+    bundles: List[BundleInfo] = field(default_factory=list)
+    pkg_identifier: Optional[str] = None
+    pkg_version: Optional[str] = None
+    is_distribution: bool = False
+    # For distribution pkgs: expanded component directories (in a temp dir).
+    expanded_components: List[Path] = field(default_factory=list)
+
+    @property
+    def primary_bundle(self) -> Optional[BundleInfo]:
+        apps = [b for b in self.bundles if b.is_top_level_app]
+        return apps[0] if apps else None
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["path"] = str(self.path)
+        d["expanded_components"] = [str(p) for p in self.expanded_components]
+        return d
+
+
+# --------------------------------------------------------------------- .app
+
+def read_app(app: Path, install_dir: str = "/Applications") -> BundleInfo:
+    info_plist = app / "Contents" / "Info.plist"
+    if not info_plist.is_file():
+        raise PackagingError(f"{app} has no Contents/Info.plist")
+    with info_plist.open("rb") as fh:
+        info = plistlib.load(fh)
+    bundle_id = info.get("CFBundleIdentifier")
+    if not bundle_id:
+        raise PackagingError(f"{app} has no CFBundleIdentifier")
+    version = str(info.get("CFBundleShortVersionString") or info.get("CFBundleVersion") or "0")
+    return BundleInfo(bundle_id, version, f"{install_dir.rstrip('/')}/{app.name}")
+
+
+def extract_app_icon(app: Path, out_png: Path, size: int = 256) -> Optional[Path]:
+    """Convert the app's .icns to a PNG for the Intune/Company Portal icon."""
+    with (app / "Contents" / "Info.plist").open("rb") as fh:
+        info = plistlib.load(fh)
+    icon_name = info.get("CFBundleIconFile")
+    if not icon_name:
+        return None
+    icns = app / "Contents" / "Resources" / icon_name
+    if icns.suffix != ".icns":
+        icns = icns.with_name(icns.name + ".icns")
+    if not icns.is_file():
+        return None
+    run(["/usr/bin/sips", "-s", "format", "png", "-Z", str(size), str(icns), "--out", str(out_png)])
+    return out_png
+
+
+# --------------------------------------------------------------------- .pkg
+
+def _parse_package_info(package_info: Path) -> tuple:
+    """Return (identifier, version, [BundleInfo]) from a component PackageInfo."""
+    root = ET.parse(package_info).getroot()
+    identifier = root.get("identifier")
+    version = root.get("version")
+    install_location = root.get("install-location", "/")
+    bundles: List[BundleInfo] = []
+
+    # Only direct <bundle> children of <pkg-info> describe payload bundles
+    # (bundle-version/upgrade-bundle/... just reference ids). Nested <bundle>
+    # elements are child bundles whose path is relative to their parent.
+    def walk(elem, parent: str) -> None:
+        for b in elem.findall("bundle"):
+            bid = b.get("id")
+            rel = (b.get("path") or "")
+            rel = rel[2:] if rel.startswith("./") else rel.lstrip("/")
+            if not bid or not rel:
+                continue
+            path = "/".join(p for p in (parent, rel) if p)
+            ver = b.get("CFBundleShortVersionString") or b.get("CFBundleVersion") or "0"
+            bundles.append(BundleInfo(bid, ver, "/" + path))
+            walk(b, path)
+
+    walk(root, install_location.strip("/"))
+    return identifier, version, bundles
+
+
+def inspect_pkg(pkg: Path, workdir: Path) -> SourceInfo:
+    expanded = workdir / "expanded"
+    if expanded.exists():
+        shutil.rmtree(expanded)
+    run(["/usr/sbin/pkgutil", "--expand", str(pkg), str(expanded)])
+
+    info = SourceInfo(kind="pkg", path=pkg)
+    distribution = expanded / "Distribution"
+    if distribution.is_file():
+        info.is_distribution = True
+        components = sorted(p for p in expanded.iterdir() if p.is_dir() and p.suffix == ".pkg")
+        info.expanded_components = components
+        for comp in components:
+            pi = comp / "PackageInfo"
+            if pi.is_file():
+                ident, ver, bundles = _parse_package_info(pi)
+                info.bundles.extend(bundles)
+                info.pkg_identifier = info.pkg_identifier or ident
+                info.pkg_version = info.pkg_version or ver
+        # Prefer the product id/version declared by the distribution, if any.
+        product = ET.parse(distribution).getroot().find("product")
+        if product is not None:
+            info.pkg_identifier = product.get("id") or info.pkg_identifier
+            info.pkg_version = product.get("version") or info.pkg_version
+    else:
+        ident, ver, bundles = _parse_package_info(expanded / "PackageInfo")
+        info.pkg_identifier, info.pkg_version, info.bundles = ident, ver, bundles
+    return info
+
+
+# --------------------------------------------------------------------- .dmg
+
+@contextlib.contextmanager
+def mounted_dmg(dmg: Path) -> Iterator[Path]:
+    mountpoint = Path(tempfile.mkdtemp(prefix="macpkg-dmg-"))
+    # "Y" answers the license agreement prompt some vendor DMGs show.
+    run(
+        ["/usr/bin/hdiutil", "attach", str(dmg), "-nobrowse", "-readonly", "-noverify",
+         "-noautoopen", "-mountpoint", str(mountpoint)],
+        input=b"Y\n",
+    )
+    try:
+        yield mountpoint
+    finally:
+        try:
+            run(["/usr/bin/hdiutil", "detach", str(mountpoint), "-force"])
+        except PackagingError as exc:  # pragma: no cover
+            log.warning("could not detach %s: %s", mountpoint, exc)
+        shutil.rmtree(mountpoint, ignore_errors=True)
+
+
+def _find_installer_in_volume(volume: Path) -> Path:
+    candidates = [p for p in volume.iterdir()
+                  if p.suffix in (".app", ".pkg", ".mpkg") and not p.is_symlink()]
+    if not candidates:
+        raise PackagingError(f"no .app or .pkg found at the top level of {volume}")
+    pkgs = [p for p in candidates if p.suffix in (".pkg", ".mpkg")]
+    apps = [p for p in candidates if p.suffix == ".app"]
+    # A DMG that ships a pkg usually wants the pkg installed, not the app.
+    if len(pkgs) == 1:
+        return pkgs[0]
+    if len(apps) == 1 and not pkgs:
+        return apps[0]
+    raise PackagingError(
+        f"ambiguous DMG contents, found: {', '.join(p.name for p in candidates)}"
+    )
+
+
+# --------------------------------------------------------------------- entry
+
+@contextlib.contextmanager
+def open_source(source: Path, workdir: Path, app_install_dir: str = "/Applications") -> Iterator[SourceInfo]:
+    """Open a .dmg/.app/.pkg and yield its SourceInfo.
+
+    For DMGs the image stays mounted until the context exits.
+    """
+    source = source.expanduser().resolve()
+    if not source.exists():
+        raise PackagingError(f"source not found: {source}")
+
+    suffix = source.suffix.lower()
+    if suffix == ".dmg":
+        with mounted_dmg(source) as volume:
+            inner = _find_installer_in_volume(volume)
+            log.info("found %s in %s", inner.name, source.name)
+            with open_source(inner, workdir, app_install_dir) as info:
+                yield info
+    elif suffix == ".app":
+        yield SourceInfo(kind="app", path=source, bundles=[read_app(source, app_install_dir)])
+    elif suffix in (".pkg", ".mpkg"):
+        yield inspect_pkg(source, workdir)
+    else:
+        raise PackagingError(f"unsupported source type: {source.name} (expected .dmg, .app or .pkg)")

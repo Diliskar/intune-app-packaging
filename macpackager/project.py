@@ -1,0 +1,175 @@
+"""Packaging project ("recipe") model.
+
+A project is a folder with a recipe.yaml plus the files/scripts it references,
+so it can be versioned in git and reused when the app is updated.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import List, Optional
+
+import yaml
+
+from .util import PackagingError
+
+VALID_INTENTS = {"required", "available", "uninstall"}
+ICON_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
+@dataclass
+class FileItem:
+    src: Path
+    dest: str  # absolute path on the target Mac
+    mode: Optional[int] = None  # e.g. 0o644; None keeps the source mode
+
+
+@dataclass
+class Assignment:
+    intent: str  # required | available | uninstall
+    target: str  # group object id, group display name, "allDevices" or "allUsers"
+    exclude: bool = False
+
+
+@dataclass
+class IntuneSettings:
+    display_name: str
+    publisher: str
+    description: str
+    app_id: Optional[str] = None  # set to update an existing Intune app instead of creating one
+    minimum_os: str = "13.0"
+    ignore_version_detection: bool = False
+    pre_install_script: Optional[Path] = None   # run by the Intune agent, not by the pkg
+    post_install_script: Optional[Path] = None
+    icon: Optional[Path] = None  # PNG; if omitted the app icon is extracted when possible
+    developer: str = ""
+    owner: str = ""
+    notes: str = ""
+    information_url: str = ""
+    privacy_url: str = ""
+    assignments: List[Assignment] = field(default_factory=list)
+
+
+@dataclass
+class Project:
+    base_dir: Path
+    name: str
+    source: Path
+    identifier: str  # package identifier for the generated pkg
+    version: Optional[str] = None  # defaults to the primary app version
+    app_install_dir: str = "/Applications"
+    files: List[FileItem] = field(default_factory=list)
+    preinstall: Optional[Path] = None   # pkg scripts, run by macOS Installer
+    postinstall: Optional[Path] = None
+    # Signing: None = follow the global default (config.yaml sign_by_default).
+    signing_enabled: Optional[bool] = None
+    signing_identity: Optional[str] = None  # overrides the global identity
+    intune: Optional[IntuneSettings] = None
+
+    @property
+    def has_customisations(self) -> bool:
+        return bool(self.files or self.preinstall or self.postinstall)
+
+
+def _path(base: Path, value: Optional[str]) -> Optional[Path]:
+    if not value:
+        return None
+    p = Path(value).expanduser()
+    return p if p.is_absolute() else (base / p).resolve()
+
+
+def _mode(value) -> Optional[int]:
+    if value is None:
+        return None
+    # Unquoted YAML numbers are ambiguous (0644 is octal, 644 is decimal), so require a string.
+    if not isinstance(value, str) or not re.fullmatch(r"0?[0-7]{3}", value):
+        raise PackagingError(f"file mode must be a quoted octal string like \"0644\", got {value!r}")
+    return int(value, 8)
+
+
+def _optional_bool(value, key: str) -> Optional[bool]:
+    if value is None or isinstance(value, bool):
+        return value
+    raise PackagingError(f"{key} must be true or false, got {value!r}")
+
+
+def load_project(recipe: Path) -> Project:
+    recipe = recipe.expanduser().resolve()
+    if recipe.is_dir():
+        recipe = recipe / "recipe.yaml"
+    try:
+        data = yaml.safe_load(recipe.read_text()) or {}
+    except FileNotFoundError:
+        raise PackagingError(f"recipe not found: {recipe}")
+    base = recipe.parent
+
+    for key in ("name", "source", "identifier"):
+        if not data.get(key):
+            raise PackagingError(f"recipe is missing required key '{key}'")
+
+    files = []
+    for item in data.get("files") or []:
+        if not item.get("src") or not item.get("dest"):
+            raise PackagingError(f"file entry needs 'src' and 'dest': {item}")
+        if not str(item["dest"]).startswith("/"):
+            raise PackagingError(f"file dest must be an absolute path: {item['dest']}")
+        src = _path(base, item["src"])
+        if not src.exists():
+            raise PackagingError(f"file not found: {src}")
+        files.append(FileItem(src=src, dest=str(item["dest"]), mode=_mode(item.get("mode"))))
+
+    scripts = data.get("scripts") or {}
+    project = Project(
+        base_dir=base,
+        name=data["name"],
+        source=_path(base, data["source"]),
+        identifier=data["identifier"],
+        version=str(data["version"]) if data.get("version") else None,
+        app_install_dir=data.get("app_install_dir", "/Applications"),
+        files=files,
+        preinstall=_path(base, scripts.get("preinstall")),
+        postinstall=_path(base, scripts.get("postinstall")),
+        signing_enabled=_optional_bool((data.get("signing") or {}).get("enabled"), "signing.enabled"),
+        signing_identity=(data.get("signing") or {}).get("identity"),
+    )
+    for script in (project.preinstall, project.postinstall):
+        if script and not script.is_file():
+            raise PackagingError(f"script not found: {script}")
+
+    it = data.get("intune")
+    if it:
+        assignments = []
+        for a in it.get("assignments") or []:
+            intent = str(a.get("intent", "")).lower()
+            if intent not in VALID_INTENTS:
+                raise PackagingError(f"invalid assignment intent '{intent}', use one of {sorted(VALID_INTENTS)}")
+            target = a.get("group") or a.get("target")
+            if not target:
+                raise PackagingError(f"assignment needs a 'group' (id/name, allDevices, allUsers): {a}")
+            assignments.append(Assignment(intent=intent, target=str(target), exclude=bool(a.get("exclude"))))
+        project.intune = IntuneSettings(
+            display_name=it.get("displayName") or project.name,
+            publisher=it.get("publisher") or "Unknown",
+            description=it.get("description") or project.name,
+            app_id=it.get("appId"),
+            minimum_os=str(it.get("minimumOS", "13.0")),
+            ignore_version_detection=bool(it.get("ignoreVersionDetection", False)),
+            pre_install_script=_path(base, it.get("preInstallScript")),
+            post_install_script=_path(base, it.get("postInstallScript")),
+            icon=_path(base, it.get("icon")),
+            developer=it.get("developer", ""),
+            owner=it.get("owner", ""),
+            notes=it.get("notes", ""),
+            information_url=it.get("informationUrl", ""),
+            privacy_url=it.get("privacyUrl", ""),
+            assignments=assignments,
+        )
+        s = project.intune
+        for label, path in (("intune.icon", s.icon), ("intune.preInstallScript", s.pre_install_script),
+                            ("intune.postInstallScript", s.post_install_script)):
+            if path and not path.is_file():
+                raise PackagingError(f"{label} not found: {path}")
+        if s.icon and s.icon.suffix.lower() not in ICON_TYPES:
+            raise PackagingError(f"intune.icon must be .png or .jpg/.jpeg, got {s.icon.name}")
+    return project
