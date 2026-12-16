@@ -21,11 +21,14 @@ Confirmed live in the test tenant:
 - Google Chrome enterprise pkg (267 MB): vendor pkg passed through byte-identical with
   Google's signature intact, multi-block upload, install on a device.
 - Progress bars for encrypting and uploading.
+- From the web UI (M2, 2026-12-16): Build, metadata-only Publish, and **Force upload** on
+  Rectangle, i.e. a new content version on an existing app (content first, then the
+  metadata PATCH), with live log, stages and progress bars. Dark mode checked.
 
 Not yet verified:
-- A **real package update** on an existing app: a new installer version, uploaded as a
-  new content version to the same app. The code path exists (content first, then the
-  metadata PATCH, with a 412 retry), but it has only been tested against a fake Graph client.
+- A **real package update with a new installer version** (e.g. Rectangle 2.0.6 → newer):
+  the upload path to an existing app is confirmed (force upload), but not the version
+  change, i.e. new detection info (`primaryBundleVersion`/`includedApps`) reaching devices.
 - Uploads over 1 GB that run long enough to need the upload link renewed (`renewUpload`).
 - Re-wrapping a vendor pkg *with* added files on a live tenant (unit-tested only).
 - Detection for a pkg without any `.app` (falls back to the pkg identifier).
@@ -139,7 +142,8 @@ wizard sections, script viewer, recipe YAML, live Intune state + group names whe
 Build/Publish (signing override, force upload, confirm dialog mentioning that assignments
 are replaced), job console with stages, progress bars (rate/ETA), device-code banner, and
 resume of a running job after reload. Checked: API against the real projects, JS +
-Alpine expression syntax via JavaScriptCore (`jsc`); the user checks it in the browser.
+Alpine expression syntax via JavaScriptCore (`jsc`); confirmed by the user in the browser
+(light/dark, build, publish, force upload).
 
 **Next: M3 (editing):** the six sections become forms; `PUT /api/macos/projects/{name}`
 with `?dry_run=1` returning the YAML diff (`recipe_io.render_recipe`), save via
