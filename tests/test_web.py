@@ -507,6 +507,95 @@ class MacosApiTest(WebBase):
         self.assertIn("echo hi", f["content"])
         self.assertEqual(self.client.get("/api/macos/projects/demo/file", params={"rel": "../broken/recipe.yaml"}).status_code, 400)
 
+    # -- new-package wizard (M4) ----------------------------------------------------------
+    def make_app(self, name="Super App", bundle_id="com.acme.superapp", version="4.5"):
+        import plistlib
+        app = self.tmp / "Downloads" / f"{name}.app"
+        (app / "Contents" / "MacOS").mkdir(parents=True)
+        (app / "Contents" / "MacOS" / name).write_text("#!/bin/sh\n")
+        with (app / "Contents" / "Info.plist").open("wb") as fh:
+            plistlib.dump({"CFBundleIdentifier": bundle_id, "CFBundleShortVersionString": version,
+                           "CFBundleExecutable": name}, fh)
+        return app
+
+    def inspect(self, body):
+        job = self.client.post("/api/macos/inspect", headers=H, json=body)
+        self.assertEqual(job.status_code, 200, job.text)
+        events = sse_events(self.client, f"/api/jobs/{job.json()['id']}/events")
+        return events[-2][1]
+
+    def test_wizard_with_path_source(self):
+        app = self.make_app()
+        status = self.inspect({"path": str(app)})
+        self.assertEqual(status["status"], "succeeded", status)
+        info = status["result"]
+        self.assertEqual(info["prefix"], "com.example.pkg")  # derived from the demo projects' identifiers
+        s = info["suggested"]
+        self.assertEqual((s["name"], s["folder"], s["identifier"]), ("Super App", "superapp", "com.example.pkg.superapp"))
+        self.assertFalse(info["uploaded"])
+
+        body = {"folder": "superapp", "name": "Super App", "identifier": s["identifier"], "publisher": "Acme",
+                "display_name": "Super App", "description": "", "version": "4.5",
+                "source_path": info["source"], "incoming_id": info["incoming_id"]}
+        d = self.client.post("/api/macos/projects", headers=H, json=body)
+        self.assertEqual(d.status_code, 200, d.text)
+        d = d.json()
+        self.assertEqual((d["name"], d["status"], d["source"]["path"]), ("superapp", "new", str(app.resolve())))
+        self.assertEqual(d["recipe"]["intune"]["publisher"], "Acme")
+        self.assertFalse((self.projects / ".incoming" / info["incoming_id"]).exists())   # cleaned up
+        self.assertIn("superapp", [p["name"] for p in self.client.get("/api/macos/projects").json()])
+        self.assertNotIn(".incoming", [p["name"] for p in self.client.get("/api/macos/projects").json()])
+
+        self.assertEqual(self.client.post("/api/macos/projects", headers=H, json=body).status_code, 409)
+        # next inspect of the same app suggests a free folder name
+        self.assertEqual(self.inspect({"path": str(app)})["result"]["suggested"]["folder"], "superapp-2")
+
+    def test_wizard_copy_source(self):
+        app = self.make_app("Copy Me", "com.acme.copyme")
+        body = {"folder": "copyme", "name": "Copy Me", "identifier": "com.example.pkg.copyme",
+                "source_path": str(app), "copy_source": True}
+        d = self.client.post("/api/macos/projects", headers=H, json=body).json()
+        self.assertEqual(d["recipe"]["source"], "source/Copy Me.app")
+        self.assertTrue((self.projects / "copyme" / "source" / "Copy Me.app" / "Contents" / "Info.plist").is_file())
+        self.assertTrue(app.exists())  # copied, not moved
+
+    def test_wizard_with_upload(self):
+        r = self.client.post("/api/macos/incoming", headers=H, files={"file": ("Vendor App.pkg", b"pkgdata")})
+        self.assertEqual(r.status_code, 200, r.text)
+        up = r.json()
+        self.assertEqual(self.client.post("/api/macos/incoming", headers=H,
+                                          files={"file": ("x.zip", b"z")}).status_code, 400)
+        body = {"folder": "vendor", "name": "Vendor App", "identifier": "com.example.pkg.vendor",
+                "incoming_id": up["id"]}
+        d = self.client.post("/api/macos/projects", headers=H, json=body).json()
+        self.assertEqual(d["recipe"]["source"], "source/Vendor App.pkg")
+        self.assertEqual((self.projects / "vendor" / "source" / "Vendor App.pkg").read_bytes(), b"pkgdata")
+        self.assertFalse((self.projects / ".incoming" / up["id"]).exists())
+
+    def test_wizard_failures_leave_nothing_behind(self):
+        r = self.client.post("/api/macos/incoming", headers=H, files={"file": ("A.pkg", b"pkg")})
+        up = r.json()
+        bad = {"folder": "bad", "name": "A", "identifier": "not valid", "incoming_id": up["id"]}
+        self.assertEqual(self.client.post("/api/macos/projects", headers=H, json=bad).status_code, 400)
+        self.assertFalse((self.projects / "bad").exists())
+        self.assertTrue((self.projects / ".incoming" / up["id"] / "A.pkg").is_file())  # upload given back
+        for body in ({"path": "/etc/hosts"}, {"path": str(self.tmp / "nope.dmg")}, {"incoming_id": "../x"}, {}):
+            self.assertIn(self.client.post("/api/macos/inspect", headers=H, json=body).status_code, (400, 403, 404), body)
+        self.assertEqual(self.client.post("/api/macos/projects", headers=H, json={
+            "folder": ".hidden", "name": "x", "identifier": "com.x.y", "source_path": str(self.tmp)}).status_code, 400)
+        failed = self.inspect({"path": str(self.make_app("Broken", "") )})
+        self.assertEqual(failed["status"], "failed")
+
+    def test_settings_identifier_prefix(self):
+        s = self.client.get("/api/settings").json()
+        self.assertEqual((s["identifier_prefix"], s["identifier_prefix_suggested"]), (None, "com.example.pkg"))
+        self.assertEqual(self.client.put("/api/settings", headers=H, json={"identifier_prefix": "bad prefix!"}).status_code, 400)
+        s = self.client.put("/api/settings", headers=H, json={"identifier_prefix": "com.contoso.pkg."}).json()
+        self.assertEqual(s["identifier_prefix"], "com.contoso.pkg")
+        self.assertEqual(s["signing"]["sign_by_default"], False)       # untouched when omitted
+        app = self.make_app("Prefixed", "com.acme.prefixed")
+        self.assertEqual(self.inspect({"path": str(app)})["result"]["suggested"]["identifier"], "com.contoso.pkg.prefixed")
+
     def test_publish_requires_auth_config(self):
         from macpackager.web.app import create_app
 

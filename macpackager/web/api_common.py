@@ -138,7 +138,8 @@ class SigningIn(BaseModel):
 
 
 class SettingsIn(BaseModel):
-    signing: SigningIn
+    signing: Optional[SigningIn] = None          # omitted = unchanged
+    identifier_prefix: Optional[str] = None      # omitted = unchanged, "" = clear
 
 
 def _identities() -> List[str]:
@@ -153,27 +154,68 @@ def _config_path(request: Request) -> Path:
     return getattr(request.app.state, "config_path", CONFIG_PATH)
 
 
+def project_identifiers(projects_dir: Path) -> List[str]:
+    import yaml
+    out = []
+    if projects_dir.is_dir():
+        for recipe in projects_dir.glob("*/recipe.yaml"):
+            try:
+                ident = (yaml.safe_load(recipe.read_text()) or {}).get("identifier")
+            except (yaml.YAMLError, OSError, AttributeError):
+                continue
+            if isinstance(ident, str):
+                out.append(ident)
+    return out
+
+
+def effective_prefix(request: Request) -> str:
+    """Prefix for new package identifiers: setting > most common in existing projects > default."""
+    from ..scaffold import DEFAULT_PREFIX, suggested_prefix
+    cfg = load_config(_config_path(request))
+    return cfg.identifier_prefix or suggested_prefix(project_identifiers(get_ctx(request).projects_dir)) \
+        or DEFAULT_PREFIX
+
+
 @router.get("/settings")
 def get_settings(request: Request):
+    from ..scaffold import DEFAULT_PREFIX, suggested_prefix
     path = _config_path(request)
     cfg = load_config(path)
     return {"signing": {"identity": cfg.signing.identity, "sign_by_default": cfg.signing.sign_by_default},
-            "identities": _identities(), "config_path": str(path)}
+            "identities": _identities(), "config_path": str(path),
+            "identifier_prefix": cfg.identifier_prefix,
+            "identifier_prefix_suggested": suggested_prefix(project_identifiers(get_ctx(request).projects_dir))
+            or DEFAULT_PREFIX}
 
 
 @router.put("/settings")
 def put_settings(body: SettingsIn, request: Request):
+    from ..scaffold import PREFIX_RE
     path = _config_path(request)
     cfg = load_config(path)
-    cfg.signing.identity = (body.signing.identity or "").strip() or None
-    cfg.signing.sign_by_default = body.signing.sign_by_default
-    if cfg.signing.sign_by_default and not cfg.signing.identity:
-        raise PackagingError("choose a signing identity before turning default signing on")
+    if body.signing is not None:
+        cfg.signing.identity = (body.signing.identity or "").strip() or None
+        cfg.signing.sign_by_default = body.signing.sign_by_default
+        if cfg.signing.sign_by_default and not cfg.signing.identity:
+            raise PackagingError("choose a signing identity before turning default signing on")
+    if body.identifier_prefix is not None:
+        prefix = body.identifier_prefix.strip().rstrip(".")
+        if prefix and not PREFIX_RE.match(prefix):
+            raise PackagingError(f"invalid identifier prefix {prefix!r}: use something like com.contoso.pkg")
+        cfg.identifier_prefix = prefix or None
     save_config(cfg, path)
     return get_settings(request)
 
 
 # -- file browser -------------------------------------------------------------------------
+
+def browse_roots(request: Request) -> List[Path]:
+    return getattr(request.app.state, "browse_roots", None) or _browse_roots()
+
+
+def path_allowed(request: Request, path: Path) -> bool:
+    return _allowed(path, browse_roots(request))
+
 
 def _browse_roots() -> List[Path]:
     roots = [Path.home().resolve()]
@@ -205,7 +247,7 @@ def _entry(p: Path) -> Optional[dict]:
 @router.get("/fs/browse")
 def fs_browse(request: Request, path: Optional[str] = None, show_hidden: bool = False):
     """List a folder (home and /Volumes only). Without `path`: ~/Downloads (or home)."""
-    roots = getattr(request.app.state, "browse_roots", None) or _browse_roots()
+    roots = browse_roots(request)
     if path:
         target = Path(path).expanduser().resolve()
     else:

@@ -42,6 +42,9 @@ function macosView() {
     _groupTimer: null,
     dropActive: false,
 
+    // new-package wizard (M4)
+    wizard: null,           // {step: source|inspect|details, ...}
+
     async init() {
       await this.loadProjects();
       let saved = null;
@@ -67,9 +70,10 @@ function macosView() {
     },
 
     async open(name) {
-      if (name === this.selected) return;
+      if (name === this.selected && !this.wizard) return;
       if (this.editing && this.dirty && !confirm("Discard unsaved changes?")) return;
       this.editing = false;
+      this.wizard = null;
       this.selected = name;
       this.script = null;
       this.showYaml = false;
@@ -183,6 +187,116 @@ function macosView() {
         this.script = { title, ...s };
       } catch (e) {
         Alpine.store("toast").error(e.message);
+      }
+    },
+
+    // -- new-package wizard (M4) --------------------------------------------------------
+    newPackage() {
+      if (this.editing && this.dirty && !confirm("Discard unsaved changes?")) return;
+      this.editing = false;
+      this.draft = null;
+      this.wizard = { step: "source", error: null, upload: null, info: null, form: null,
+                      folderTouched: false, identifierTouched: false, displayTouched: false, creating: false, dropActive: false };
+    },
+    cancelWizard() {
+      if (this.wizard?._es) this.wizard._es.close();
+      this.wizard = null;
+    },
+    async wizardChoose() {
+      const path = await Alpine.store("picker").open({ title: "Choose the installer (.dmg, .pkg or .app)", accept: "installer" });
+      if (path) await this.wizardInspect({ path }, path);
+    },
+    async wizardPickUpload() {
+      const [file] = await this.pickFiles(".dmg,.pkg,.mpkg");
+      if (file) await this.wizardUpload(file);
+    },
+    wizardDrop(ev) {
+      this.wizard.dropActive = false;
+      const file = ev.dataTransfer?.files?.[0];
+      if (file) this.wizardUpload(file);
+    },
+    async wizardUpload(file) {
+      const w = this.wizard;
+      w.error = null;
+      w.upload = { name: file.name, loaded: 0, total: file.size };
+      try {
+        const r = await api.upload("/api/macos/incoming", file, (loaded, total) => {
+          this.wizard.upload.loaded = loaded;   // through the reactive proxy (see HANDOVER: Alpine pitfalls)
+          this.wizard.upload.total = total;
+        });
+        if (!this.wizard) return;
+        this.wizard.upload = null;
+        await this.wizardInspect({ incoming_id: r.id }, null);
+      } catch (e) {
+        if (this.wizard) Object.assign(this.wizard, { upload: null, error: e.message });
+      }
+    },
+    async wizardInspect(body, path) {
+      const w = this.wizard;
+      w.error = null;
+      try {
+        const job = await api.post("/api/macos/inspect", body);
+        Alpine.store("console").follow(job);
+        Object.assign(w, { step: "inspect", path, jobId: job.id });
+        // Own subscription: the console may switch to another job meanwhile.
+        w._es = api.followJob(job.id, {
+          status: (e) => {
+            if (!this.wizard || this.wizard.jobId !== job.id) return;
+            if (e.status === "succeeded") this.wizardDetected(e.result);
+            if (e.status === "failed") Object.assign(this.wizard, { step: "source", error: e.error });
+          },
+          end: () => {},
+        });
+      } catch (e) {
+        w.error = e.message;
+      }
+    },
+    wizardDetected(info) {
+      const s = info.suggested;
+      Object.assign(this.wizard, {
+        step: "details", info,
+        form: { name: s.name, folder: s.folder, identifier: s.identifier, publisher: s.publisher,
+                display_name: s.name, description: "", copy_source: false },
+      });
+    },
+    wizardSlug(name) { return (name || "").toLowerCase().replace(/[^a-z0-9]+/g, "") || "app"; },
+    wizardNameChanged() {
+      const w = this.wizard, f = w.form;
+      if (!w.folderTouched) f.folder = this.wizardSlug(f.name);
+      if (!w.identifierTouched) f.identifier = `${w.info.prefix}.${this.wizardSlug(f.name)}`;
+      if (!w.displayTouched) f.display_name = f.name;
+    },
+    get wizardFolderTaken() {
+      return !!this.wizard?.form && this.projects.some((p) => p.name.toLowerCase() === this.wizard.form.folder.toLowerCase());
+    },
+    get wizardValid() {
+      const f = this.wizard?.form;
+      return !!f && !!f.name.trim() && /^[A-Za-z0-9][A-Za-z0-9._ -]*$/.test(f.folder) && !this.wizardFolderTaken
+        && /^[A-Za-z0-9-]+(\.[A-Za-z0-9_-]+)+$/.test(f.identifier.trim());
+    },
+    async wizardCreate() {
+      const w = this.wizard, f = w.form, info = w.info;
+      w.creating = true;
+      try {
+        const detail = await api.post("/api/macos/projects", {
+          folder: f.folder.trim(), name: f.name.trim(), identifier: f.identifier.trim(), publisher: f.publisher,
+          display_name: f.display_name, description: f.description,
+          version: info.apps[0]?.version || info.pkg_version || null,
+          source_path: info.uploaded ? null : info.source, incoming_id: info.incoming_id, copy_source: f.copy_source,
+        });
+        this.wizard = null;
+        await this.loadProjects();
+        this.selected = detail.name;
+        try { localStorage.setItem("macpkg.macos.project", detail.name); } catch { /* ignore */ }
+        this.detail = detail;
+        this.detailError = null;
+        this.iconBust = Date.now();
+        Alpine.store("toast").show(`Created ${detail.name}. Add files, scripts and assignments, then Save.`, "ok", 7000);
+        await this.startEdit();
+        this.tab = "payload";
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+        if (this.wizard) this.wizard.creating = false;
       }
     },
 

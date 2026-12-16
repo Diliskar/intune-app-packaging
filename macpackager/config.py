@@ -3,6 +3,7 @@
 signing:
   identity: "Developer ID Installer: Contoso Ltd (TEAMID1234)"
   sign_by_default: true
+identifier_prefix: com.contoso.pkg     # new projects get <prefix>.<app> as package identifier
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ class SigningSettings:
 @dataclass
 class Config:
     signing: SigningSettings = field(default_factory=SigningSettings)
+    identifier_prefix: Optional[str] = None
 
 
 def load_config(path: Path = CONFIG_PATH) -> Config:
@@ -36,12 +38,15 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
     data = yaml.safe_load(path.read_text()) or {}
     s = data.get("signing") or {}
     return Config(signing=SigningSettings(identity=s.get("identity") or None,
-                                          sign_by_default=bool(s.get("sign_by_default", False))))
+                                          sign_by_default=bool(s.get("sign_by_default", False))),
+                  identifier_prefix=data.get("identifier_prefix") or None)
 
 
 def save_config(cfg: Config, path: Path = CONFIG_PATH) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {"signing": {"identity": cfg.signing.identity, "sign_by_default": cfg.signing.sign_by_default}}
+    if cfg.identifier_prefix:
+        data["identifier_prefix"] = cfg.identifier_prefix
     path.write_text(yaml.safe_dump(data, sort_keys=False))
 
 

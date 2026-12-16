@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -454,3 +454,189 @@ def read_image(name: str, rel: str, ctx: WebContext = Depends(get_ctx)):
     if media is None or not path.is_file():
         raise HTTPException(404, f"not an image: {rel}")
     return FileResponse(path, media_type=media, headers={"Cache-Control": "no-cache"})
+
+
+# -- new-package wizard (M4) --------------------------------------------------------------------
+#
+# 1. installer: a path on this Mac, or an upload into <projects>/.incoming/<id>/ (no project yet)
+# 2. POST /inspect -> job: open the installer, suggest name/identifier/..., extract the icon
+# 3. POST /projects -> create the folder + recipe; an uploaded installer moves into source/
+
+INCOMING = ".incoming"
+INCOMING_ID = re.compile(r"^[0-9a-f]{16}$")
+INCOMING_MAX_AGE = 24 * 3600
+INSTALLER_SUFFIXES = {".dmg", ".pkg", ".mpkg", ".app"}
+
+
+def _incoming_root(ctx: WebContext) -> Path:
+    return ctx.projects_dir / INCOMING
+
+
+def _incoming_dir(ctx: WebContext, incoming_id: str) -> Path:
+    if not INCOMING_ID.match(incoming_id or ""):
+        raise HTTPException(400, "invalid upload id")
+    d = _incoming_root(ctx) / incoming_id
+    if not d.is_dir():
+        raise HTTPException(404, "upload not found (expired?): choose the installer again")
+    return d
+
+
+def _new_incoming(ctx: WebContext) -> Path:
+    import secrets
+    import time
+    root = _incoming_root(ctx)
+    root.mkdir(parents=True, exist_ok=True)
+    for old in root.iterdir():  # housekeeping: abandoned wizard runs
+        try:
+            if old.is_dir() and time.time() - old.stat().st_mtime > INCOMING_MAX_AGE:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+    d = root / secrets.token_hex(8)
+    d.mkdir()
+    return d
+
+
+def _incoming_installer(d: Path) -> Optional[Path]:
+    found = [p for p in d.iterdir() if p.suffix.lower() in INSTALLER_SUFFIXES and not p.name.startswith(".")]
+    return found[0] if found else None
+
+
+@router.post("/incoming")
+def upload_incoming(file: UploadFile = File(...), ctx: WebContext = Depends(get_ctx)):
+    """Upload an installer for a project that doesn't exist yet."""
+    filename = Path(file.filename or "").name
+    if not filename or filename.startswith(".") or Path(filename).suffix.lower() not in {".dmg", ".pkg", ".mpkg"}:
+        raise HTTPException(400, "upload a .dmg or .pkg (for an .app, use Choose… instead)")
+    d = _new_incoming(ctx)
+    target = d / filename
+    with target.open("wb") as fh:
+        shutil.copyfileobj(file.file, fh, 1024 * 1024)
+    return {"id": d.name, "name": filename, "path": str(target), "size": target.stat().st_size}
+
+
+class InspectIn(BaseModel):
+    path: Optional[str] = None           # installer on this Mac
+    incoming_id: Optional[str] = None    # or an uploaded installer
+
+
+def _unique_folder(ctx: WebContext, folder: str) -> str:
+    candidate, n = folder, 2
+    while (ctx.projects_dir / candidate).exists():
+        candidate, n = f"{folder}-{n}", n + 1
+    return candidate
+
+
+@router.post("/inspect")
+def inspect(body: InspectIn, request: Request, ctx: WebContext = Depends(get_ctx)):
+    from ..scaffold import inspect_installer
+    from .api_common import effective_prefix, path_allowed
+
+    if body.incoming_id:
+        d = _incoming_dir(ctx, body.incoming_id)
+        source = _incoming_installer(d)
+        if source is None:
+            raise HTTPException(404, "uploaded installer not found")
+    elif body.path:
+        source = Path(body.path).expanduser().resolve()
+        if not path_allowed(request, source):
+            raise HTTPException(403, "only installers in your home folder or /Volumes can be used")
+        if source.suffix.lower() not in INSTALLER_SUFFIXES:
+            raise HTTPException(400, "choose a .dmg, .pkg or .app")
+        if not source.exists():
+            raise HTTPException(404, f"not found: {source}")
+        d = _new_incoming(ctx)  # holds the extracted icon until the project is created
+    else:
+        raise HTTPException(400, "path or incoming_id is required")
+    prefix = effective_prefix(request)
+
+    def run(reporter):
+        reporter.log(f"inspecting {source.name}")
+        info = inspect_installer(source, prefix, icon_out=d / "icon.png")
+        info["suggested"]["folder"] = _unique_folder(ctx, info["suggested"]["folder"])
+        info["incoming_id"] = d.name
+        info["uploaded"] = bool(body.incoming_id)
+        info["icon_url"] = f"/api/macos/incoming/{d.name}/icon" if info.pop("icon") else None
+        info["prefix"] = prefix
+        apps = info["apps"]
+        reporter.log(f"found {info['inner']}: " + (f"{apps[0]['bundle_id']} {apps[0]['version']}" if apps
+                                                     else f"pkg {info['pkg_identifier']} {info['pkg_version']}"))
+        return info
+
+    return ctx.jobs.submit("inspect", f"Inspect {source.name}", run).summary()
+
+
+@router.get("/incoming/{incoming_id}/icon")
+def incoming_icon(incoming_id: str, ctx: WebContext = Depends(get_ctx)):
+    icon = _incoming_dir(ctx, incoming_id) / "icon.png"
+    if not icon.is_file():
+        raise HTTPException(404, "no icon")
+    return FileResponse(icon, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+class CreateIn(BaseModel):
+    folder: str
+    name: str
+    identifier: str
+    publisher: str = "Unknown"
+    display_name: Optional[str] = None
+    description: Optional[str] = None
+    version: Optional[str] = None        # detected version (only used in the template comment)
+    source_path: Optional[str] = None    # installer on this Mac ...
+    incoming_id: Optional[str] = None    # ... and/or the inspect/upload id (uploaded installer, icon)
+    copy_source: bool = False            # copy a path source into the project's source/ folder
+
+
+@router.post("/projects")
+def create_project(body: CreateIn, request: Request, ctx: WebContext = Depends(get_ctx)):
+    from ..scaffold import create_project as scaffold_create
+    from .api_common import path_allowed
+
+    if not NAME.match(body.folder) or body.folder.startswith("."):
+        raise HTTPException(400, "folder name: letters, digits, '.', '_', '-' and spaces only")
+    d = ctx.projects_dir / body.folder
+    if d.exists():
+        raise HTTPException(409, f"a project folder named '{body.folder}' already exists")
+    incoming = _incoming_dir(ctx, body.incoming_id) if body.incoming_id else None
+    uploaded = _incoming_installer(incoming) if incoming else None
+
+    if uploaded is not None:
+        src_path, move = uploaded, True
+    elif body.source_path:
+        src_path, move = Path(body.source_path).expanduser().resolve(), False
+        if not path_allowed(request, src_path) or not src_path.exists():
+            raise HTTPException(400, f"installer not found or not allowed: {src_path}")
+    else:
+        raise HTTPException(400, "an installer is required")
+
+    ctx.projects_dir.mkdir(parents=True, exist_ok=True)
+    d.mkdir()
+    try:
+        if move or body.copy_source:
+            (d / "source").mkdir()
+            target = d / "source" / src_path.name
+            if move:
+                shutil.move(str(src_path), str(target))
+            elif src_path.is_dir():
+                shutil.copytree(src_path, target, symlinks=True)
+            else:
+                shutil.copy2(src_path, target)
+            recipe_source = f"source/{src_path.name}"
+        else:
+            recipe_source = str(src_path)
+        project = scaffold_create(d, name=body.name, source=recipe_source, identifier=body.identifier.strip(),
+                                  version=body.version or "1.0", publisher=body.publisher.strip() or "Unknown",
+                                  display_name=(body.display_name or "").strip() or None,
+                                  description=(body.description or "").strip() or None)
+        if incoming and (incoming / "icon.png").is_file():  # where the builder puts the extracted icon
+            (d / "dist").mkdir(exist_ok=True)
+            shutil.copy2(incoming / "icon.png", d / "dist" / f"{_safe(project.name)}.png")
+    except BaseException:
+        if move and (d / "source" / src_path.name).exists():  # give the upload back before cleaning up
+            shutil.move(str(d / "source" / src_path.name), str(src_path))
+        shutil.rmtree(d, ignore_errors=True)
+        raise
+    if incoming:
+        shutil.rmtree(incoming, ignore_errors=True)
+    log.info("created project %s", d)
+    return get_project(body.folder, ctx)

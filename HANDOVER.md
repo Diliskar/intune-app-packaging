@@ -38,7 +38,7 @@ Not yet verified:
   logic is tested, the actual `productbuild --sign` call is not.
 - `available` and `uninstall` assignment intents.
 
-**Phase 1b (web UI) is in progress.** M0 (engine), M1 (backend skeleton), M2 (project list, project view, Build/Publish with live log) and M3 (editing) are done; next is M4 (new-package wizard). Plan, decisions and milestones: `PLAN.md` section 5.
+**Phase 1b (web UI) is in progress.** M0 (engine), M1 (backend skeleton), M2 (project list, project view, Build/Publish with live log), M3 (editing) and M4 (new-package wizard) are done; next is M5 (polish). Plan, decisions and milestones: `PLAN.md` section 5.
 
 ## Environment
 
@@ -62,7 +62,7 @@ Not yet verified:
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 63 tests, ~8 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 74 tests, ~9 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -73,7 +73,8 @@ uv run macpackager ui
 | `macpackager/sources.py` | Opens a dmg (mounts it), app or pkg (`pkgutil --expand`); reads bundle id/version from Info.plist or PackageInfo; extracts the icon |
 | `macpackager/builder.py` | Staging root, extra files, pkg scripts, `pkgbuild` (non-relocatable, root:wheel) → `productbuild`; passthrough; strips quarantine; checks the signing identity |
 | `macpackager/project.py` | `recipe.yaml` model and validation |
-| `macpackager/config.py` | Global config; signing precedence (CLI > recipe > global default) |
+| `macpackager/config.py` | Global config (signing, `identifier_prefix`); signing precedence (CLI > recipe > global default); `projects_dir()` |
+| `macpackager/scaffold.py` | New projects: `inspect_installer` (detect + suggest), `create_project` (commented template, YAML-safe), `suggested_prefix` |
 | `macpackager/state.py` | `<project>/.macpackager-state.json`: fingerprint of the package inputs, used to skip unchanged uploads |
 | `macpackager/progress.py` | Progress bar pinned below the logs (`echo()`, `BarAwareHandler`) |
 | `macpackager/intune/auth.py` | MSAL device code / client credentials |
@@ -84,15 +85,15 @@ uv run macpackager ui
 | `macpackager/recipe_io.py` | Writes `recipe.yaml` with ruamel round-trip (comments kept), validates before replacing; `save_recipe`, `render_recipe`, `set_app_id` |
 | `macpackager/intune/content.py` | Platform-neutral: content version + encrypt + blob upload + commit, `assign`, `search_groups`, `group_names`, `portal_url` |
 | `macpackager/intune/macos.py` | `macOSPkgApp`: metadata/detection bodies, `publish()`, `update_metadata()`, `list_pkg_apps()` |
-| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `groups`, `ui`, `config` |
+| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `groups`, `ui`, `config show|signing|prefix` |
 | `macpackager/web/app.py` | FastAPI app factory + security middleware (Host check, per-launch token → cookie, CSRF header) |
 | `macpackager/web/jobs.py` | `JobManager`: one worker thread, per-job event buffer, `macpackager` log capture |
 | `macpackager/web/auth.py` | `AuthService`: silent tokens for API calls, device code only inside jobs (`device_code` event) |
-| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=` |
+| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=`; M4: `POST /incoming` (upload without project), `POST /inspect` (job), `GET /incoming/{id}/icon`, `POST /projects` (create) |
 | `macpackager/web/api_common.py` | `/api/info`, `/api/auth/*`, `/api/groups`, `/api/jobs` (+ SSE), `/api/settings`, `/api/fs/browse` |
 | `macpackager/web/server.py` | `macpackager ui`: binds 127.0.0.1, prints/opens the tokenised URL |
 | `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell, auth/console/toast stores), `platform/macos.js` (list, detail, edit mode), `platform/macos-recipe.js` (pure draft ↔ recipe conversion), `api.js` (fetch + SSE + XHR upload), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
-| `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph, workflow, groups), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE, save/upload), `test_web_js` (jsc: draft↔recipe round trip, Alpine expression + JS syntax) |
+| `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph, workflow, groups), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE, save/upload), `test_scaffold` (suggestions, templating, CLI init), `test_web_js` (jsc: draft↔recipe round trip, Alpine expression + JS syntax) |
 
 **The engine is UI-agnostic on purpose.** All logic lives in the modules above. The
 CLI is a thin layer, and the web UI should be one too: call `load_project`, `build`,
@@ -163,11 +164,21 @@ Alpine pitfalls hit in M3 (keep in mind for M4+):
 - Push an object into a reactive array, then mutate `arr[arr.length - 1]` (the reactive
   copy), never the plain object you pushed; remove items by id. Not covered by a test.
 
-**Next: M4 (new-package wizard):** "+ New package" → choose/upload installer → inspect
-(`sources.open_source` as a job: DMG mount / pkg expand can take a while) → prefill name,
-identifier (prefix setting), publisher, version, icon → create the project folder with
-`recipe_io.save_recipe` (keep the CLI template's comments: render the template first) →
-continue in the same six tabs. Consider a global "identifier prefix" setting.
+**M4 done (new-package wizard):** "+ New package" → choose an installer (path picker) or
+drop/upload a .dmg/.pkg (into `<projects>/.incoming/<id>/`, cleaned after 24 h) → inspect job
+(`scaffold.inspect_installer`: mounts/expands, extracts the icon) → details form (name,
+folder, identifier from the prefix, display name, publisher, description, copy source) →
+`POST /api/macos/projects` creates the folder with the commented template
+(`scaffold.create_project`; YAML-safe values), moves an upload into `source/`, puts the icon
+in `dist/` → opens the project in edit mode on the Payload tab. Global **Settings** dialog
+(gear): identifier prefix (`config.yaml identifier_prefix`, else derived from existing
+projects, else com.example.pkg) + signing defaults. CLI: `init` uses the same code and the
+configured prefix; new `macpackager config prefix <prefix>`.
+Checked: tests; live inspect + create against the real Rectangle DMG (0.3 s, icon, unmounted)
+and the Chrome pkg (0.5 s) in a scratch projects dir; not yet clicked through in a browser.
+
+**Next: M5 (polish):** Payload as a target-filesystem tree (PLAN.md section 5), error
+states, docs, and a tenant run-through of a project created entirely in the wizard.
 
 Notes for the web layer:
 - API requests must never trigger an interactive sign-in: use `ctx.auth.graph()` (silent,

@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import re
 import sys
 import tempfile
 from pathlib import Path
@@ -29,46 +28,6 @@ from .project import load_project
 from .sources import open_source
 from .util import PackagingError, log
 
-RECIPE_TEMPLATE = """\
-# macpackager project - edit and run: macpackager build {dir}
-name: {name}
-source: {source}
-identifier: {identifier}     # package id of the generated pkg
-# version: {version}          # defaults to the app version found in the source
-# app_install_dir: /Applications
-
-# Extra files to add to the package (like dragging files into Composer).
-# dest is the absolute path on the target Mac. mode must be a quoted string.
-files:
-#  - src: files/com.example.plist
-#    dest: /Library/Preferences/com.example.plist
-#    mode: "0644"
-
-# Scripts run by macOS Installer as part of the pkg.
-scripts:
-#  preinstall: scripts/preinstall.sh
-#  postinstall: scripts/postinstall.sh
-
-# Signing follows the global default (macpackager config show).
-# Uncomment to override it for this package only:
-# signing:
-#   enabled: true            # true = always sign, false = never sign
-#   identity: "Developer ID Installer: Example Corp (TEAMID)"   # optional, overrides the global identity
-
-intune:
-  displayName: {name}
-  publisher: {publisher}
-  description: {name}
-  minimumOS: "13.0"
-  ignoreVersionDetection: false
-  # appId: <existing Intune app id>     # set to update this app instead of creating one
-  # icon: files/icon.png                # defaults to the app icon
-  # preInstallScript: scripts/intune-pre.sh    # run by the Intune agent
-  # postInstallScript: scripts/intune-post.sh
-  assignments:
-  #  - intent: required          # required | available | uninstall
-  #    group: "Mac - Pilot"      # group name or object id, or allDevices / allUsers
-"""
 
 
 def _graph():
@@ -87,25 +46,16 @@ def cmd_inspect(args) -> None:
 
 
 def cmd_init(args) -> None:
+    from .scaffold import DEFAULT_PREFIX, create_project, inspect_installer
     source = Path(args.source).expanduser().resolve()
     project_dir = Path(args.project_dir).expanduser().resolve()
-    recipe = project_dir / "recipe.yaml"
-    if recipe.exists():
-        raise PackagingError(f"{recipe} already exists")
-    with tempfile.TemporaryDirectory(prefix="macpkg-") as tmp, open_source(source, Path(tmp)) as src:
-        primary = src.primary_bundle
-        name = source.stem if src.kind == "pkg" or not primary else Path(primary.install_path).stem
-        name = re.sub(r"[-_ ]?v?\d+(\.\d+)+.*$", "", name) or name  # strip version from file names
-        version = primary.version if primary else (src.pkg_version or "1.0")
-        bundle_id = primary.bundle_id if primary else (src.pkg_identifier or "")
-    publisher = bundle_id.split(".")[1].capitalize() if bundle_id.count(".") >= 2 else "Unknown"
-    slug = re.sub(r"[^a-z0-9]+", "", name.lower())
-    (project_dir / "files").mkdir(parents=True, exist_ok=True)
-    (project_dir / "scripts").mkdir(exist_ok=True)
-    recipe.write_text(RECIPE_TEMPLATE.format(
-        dir=project_dir, name=name, source=source, identifier=f"{args.prefix}.{slug}",
-        version=version, publisher=publisher))
-    print(f"created {recipe}")
+    if (project_dir / "recipe.yaml").exists():
+        raise PackagingError(f"{project_dir / 'recipe.yaml'} already exists")
+    prefix = args.prefix or load_config().identifier_prefix or DEFAULT_PREFIX
+    s = inspect_installer(source, prefix)["suggested"]
+    project = create_project(project_dir, name=s["name"], source=str(source), identifier=s["identifier"],
+                             version=s["version"], publisher=s["publisher"])
+    print(f"created {project.recipe}")
 
 
 def _print_build(result: BuildResult) -> None:
@@ -189,9 +139,20 @@ def cmd_ui(args) -> None:
           open_browser=not args.no_browser)
 
 
+def cmd_config_prefix(args) -> None:
+    from .scaffold import PREFIX_RE
+    cfg = load_config()
+    if args.prefix and not PREFIX_RE.match(args.prefix):
+        raise PackagingError(f"invalid prefix {args.prefix!r}: use something like com.contoso.pkg")
+    cfg.identifier_prefix = args.prefix or None
+    save_config(cfg)
+    cmd_config_show(args)
+
+
 def cmd_config_show(args) -> None:
     cfg = load_config()
     print(f"config file:      {CONFIG_PATH}{'' if CONFIG_PATH.is_file() else ' (not created yet)'}")
+    print(f"identifier prefix:{' ' + cfg.identifier_prefix if cfg.identifier_prefix else ' (not set: com.example.pkg)'}")
     print(f"signing identity: {cfg.signing.identity or '(none)'}")
     print(f"sign by default:  {'yes' if cfg.signing.sign_by_default else 'no'}")
     ids = installer_identities()
@@ -229,7 +190,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("init", help="create a project folder from an installer")
     s.add_argument("source")
     s.add_argument("project_dir")
-    s.add_argument("--prefix", default="com.example.pkg", help="package identifier prefix (default %(default)s)")
+    s.add_argument("--prefix", help="package identifier prefix (default: `config prefix`, else com.example.pkg)")
     s.set_defaults(func=cmd_init)
 
     for name, func, help_ in (("build", cmd_build, "build the package"),
@@ -274,6 +235,9 @@ def main(argv=None) -> int:
     c.add_argument("--identity", help='e.g. "Developer ID Installer: Contoso Ltd (TEAMID)"; "" to clear')
     c.add_argument("--default", choices=["on", "off"], help="sign all packages by default")
     c.set_defaults(func=cmd_config_signing)
+    c = csub.add_parser("prefix", help="set the package identifier prefix for new projects")
+    c.add_argument("prefix", help='e.g. com.contoso.pkg; "" to clear')
+    c.set_defaults(func=cmd_config_prefix)
 
     args = p.parse_args(argv)
     handler = BarAwareHandler()

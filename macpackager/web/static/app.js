@@ -137,6 +137,39 @@ document.addEventListener("alpine:init", () => {
     cancel() { this.choose(null); },
   });
 
+  // -- global settings (signing defaults, identifier prefix) ---------------------------
+  Alpine.store("settings", {
+    visible: false,
+    data: null,
+    form: null,
+    saving: false,
+    async open() {
+      this.visible = true;
+      try {
+        this.data = await api.get("/api/settings");
+        this.form = { identifier_prefix: this.data.identifier_prefix || "",
+                      identity: this.data.signing.identity || "", sign_by_default: this.data.signing.sign_by_default };
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+      }
+    },
+    async save() {
+      this.saving = true;
+      try {
+        this.data = await api.put("/api/settings", {
+          identifier_prefix: this.form.identifier_prefix,
+          signing: { identity: this.form.identity || null, sign_by_default: this.form.sign_by_default },
+        });
+        this.visible = false;
+        Alpine.store("toast").show("Settings saved", "ok");
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+      } finally {
+        this.saving = false;
+      }
+    },
+  });
+
   // -- job console ------------------------------------------------------------------
   Alpine.store("console", {
     job: null,           // {id, title, kind, project, status, error, result}

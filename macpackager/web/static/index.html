@@ -22,6 +22,7 @@
       </button>
     </template>
   </nav>
+  <button class="small icon-btn" x-data @click="$store.settings.open()" title="Settings">⚙︎ Settings</button>
   <div class="auth" x-data>
     <template x-if="$store.auth.loaded && !$store.auth.configured">
       <span class="pill warn" :title="$store.auth.error">Intune not configured</span>
@@ -67,7 +68,7 @@
         <ul class="projects">
           <template x-for="p in projects" :key="p.name">
             <li>
-              <button class="project" :class="{ active: selected === p.name }" @click="open(p.name)">
+              <button class="project" :class="{ active: selected === p.name && !wizard }" @click="open(p.name)">
                 <span class="project-icon">
                   <img x-show="p.has_icon" :src="`/api/macos/projects/${encodeURIComponent(p.name)}/icon`" alt="" loading="lazy">
                 </span>
@@ -81,15 +82,114 @@
             </li>
           </template>
         </ul>
-        <button class="new-package" disabled title="New-package wizard arrives in M4">+ New package</button>
+        <button class="new-package" :class="{ primary: !projects.length }" @click="newPackage()">+ New package</button>
       </aside>
 
       <section class="content">
-        <template x-if="detailError">
+        <!-- ======================= new-package wizard ======================= -->
+        <template x-if="wizard">
+          <div class="wizard">
+            <div class="project-header">
+              <div class="project-title"><h1>New package</h1>
+                <p class="muted small status-msg">Start from a vendor installer. Files, scripts and assignments are added in the next step.</p></div>
+              <div class="actions"><button @click="cancelWizard()">Cancel</button></div>
+            </div>
+            <ol class="wizard-steps">
+              <li :class="{ active: wizard.step === 'source', done: wizard.step !== 'source' }">Installer</li>
+              <li :class="{ active: wizard.step === 'inspect', done: wizard.step === 'details' }">Inspect</li>
+              <li :class="{ active: wizard.step === 'details' }">Details</li>
+              <li>Payload, scripts, Intune, assignments</li>
+            </ol>
+
+            <template x-if="wizard.step === 'source'">
+              <div class="card dropzone" :class="{ dropping: wizard.dropActive }"
+                   @dragover.prevent="wizard.dropActive = true" @dragleave.self="wizard.dropActive = false" @drop.prevent.stop="wizardDrop($event)">
+                <p class="drop-title">Drop a .dmg or .pkg here</p>
+                <div class="row center">
+                  <button class="primary" @click="wizardChoose()">Choose from this Mac…</button>
+                  <button @click="wizardPickUpload()">Upload…</button>
+                </div>
+                <p class="muted small">Choose keeps a reference to the file (fast, also works for .app). Upload copies it into the project.</p>
+                <template x-if="wizard.upload">
+                  <div class="task">
+                    <div class="task-label">Uploading <span x-text="wizard.upload.name"></span>
+                      <span class="task-pct" x-text="fmt.pct(wizard.upload.loaded, wizard.upload.total) + '%'"></span></div>
+                    <div class="bar"><div class="bar-fill" :style="`width: ${fmt.pct(wizard.upload.loaded, wizard.upload.total)}%`"></div></div>
+                  </div>
+                </template>
+                <p class="err-text" x-show="wizard.error" x-text="wizard.error"></p>
+              </div>
+            </template>
+
+            <template x-if="wizard.step === 'inspect'">
+              <div class="card center-card">
+                <span class="spinner big"></span>
+                <p>Inspecting <span class="mono" x-text="wizard.path ? wizard.path.split('/').pop() : 'the upload'"></span>…</p>
+                <p class="muted small">Disk images are mounted and packages expanded to read bundle ids and versions. Progress is in the Activity panel.</p>
+              </div>
+            </template>
+
+            <template x-if="wizard.step === 'details' && wizard.form">
+              <div class="cards wizard-details">
+                <div class="card">
+                  <h3>Detected</h3>
+                  <div class="row detected">
+                    <div class="big-icon"><img x-show="wizard.info.icon_url" :src="wizard.info.icon_url" alt=""></div>
+                    <div>
+                      <div class="mono" x-text="wizard.info.inner"></div>
+                      <div class="muted small" x-text="{dmg: 'Disk image', pkg: 'Installer package', mpkg: 'Installer package', app: 'Application'}[wizard.info.source_type] + (wizard.info.source_type === 'dmg' ? ' containing ' + (wizard.info.kind === 'app' ? 'an app' : 'a pkg') : '')"></div>
+                    </div>
+                  </div>
+                  <dl>
+                    <template x-for="a in wizard.info.apps" :key="a.bundle_id">
+                      <div class="dl-row"><dt>App</dt><dd><span class="mono small" x-text="a.bundle_id"></span> <span x-text="a.version"></span></dd></div>
+                    </template>
+                    <template x-if="wizard.info.pkg_identifier">
+                      <div class="dl-row"><dt>Package</dt><dd><span class="mono small" x-text="wizard.info.pkg_identifier"></span> <span x-text="wizard.info.pkg_version"></span></dd></div>
+                    </template>
+                    <dt>Will be built as</dt>
+                    <dd x-text="wizard.info.kind === 'app' ? 'pkg with the app in /Applications' : 'vendor pkg, passed through unchanged until you add files or scripts'"></dd>
+                  </dl>
+                  <p class="note small" x-show="!wizard.info.apps.length">No app found: Intune detection will use the package identifier.</p>
+                </div>
+
+                <div class="card form">
+                  <h3>Details</h3>
+                  <label class="field"><span>Name</span>
+                    <input type="text" x-model="wizard.form.name" @input="wizardNameChanged()"></label>
+                  <div class="field-row">
+                    <label class="field"><span>Project folder</span>
+                      <input type="text" class="mono" x-model="wizard.form.folder" @input="wizard.folderTouched = true" :class="{ invalid: wizardFolderTaken }">
+                      <small x-text="wizardFolderTaken ? 'A project with this folder name already exists.' : (info?.projects_dir || '') + '/' + wizard.form.folder"></small></label>
+                    <label class="field"><span>Package identifier</span>
+                      <input type="text" class="mono" x-model="wizard.form.identifier" @input="wizard.identifierTouched = true">
+                      <small>Prefix <code x-text="wizard.info.prefix"></code> (change it in Settings).</small></label>
+                  </div>
+                  <div class="field-row">
+                    <label class="field"><span>Display name in Company Portal</span>
+                      <input type="text" x-model="wizard.form.display_name" @input="wizard.displayTouched = true"></label>
+                    <label class="field"><span>Publisher</span><input type="text" x-model="wizard.form.publisher"></label>
+                  </div>
+                  <label class="field"><span>Description</span>
+                    <textarea rows="2" x-model="wizard.form.description" :placeholder="wizard.form.name"></textarea></label>
+                  <label class="field check" x-show="!wizard.info.uploaded">
+                    <input type="checkbox" x-model="wizard.form.copy_source">
+                    <span>Copy the installer into the project<small>Otherwise the recipe references <span class="mono" x-text="wizard.info.source"></span>.</small></span></label>
+                  <div class="row">
+                    <button @click="wizard.step = 'source'; wizard.form = null">Back</button>
+                    <button class="primary push" :disabled="!wizardValid || wizard.creating === true" @click="wizardCreate()">Create project</button>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </template>
+
+        <template x-if="!wizard && detailError">
           <div class="card error-card"><strong>Could not load project.</strong> <span x-text="detailError"></span></div>
         </template>
 
-        <template x-if="detail">
+        <template x-if="!wizard && detail">
           <div>
             <!-- header -->
             <div class="project-header">
@@ -479,7 +579,7 @@
           </div>
         </template>
 
-        <template x-if="!detail && !detailError && !loading && projects.length">
+        <template x-if="!wizard && !detail && !detailError && !loading && projects.length">
           <p class="muted">Select a project.</p>
         </template>
       </section>
@@ -592,6 +692,38 @@
       </template>
       <li class="muted small" x-show="!$store.picker.entries.length && !$store.picker.error">Empty folder</li>
     </ul>
+  </div>
+</div>
+
+<div class="modal" x-data x-show="$store.settings.visible" x-transition.opacity
+     @keydown.escape.window="$store.settings.visible = false" @click.self="$store.settings.visible = false">
+  <div class="modal-box settings">
+    <div class="modal-head"><strong>Settings</strong>
+      <span class="mono small muted" x-text="$store.settings.data?.config_path"></span>
+      <button class="small" @click="$store.settings.visible = false">Close</button></div>
+    <template x-if="$store.settings.form">
+      <div class="form settings-body">
+        <label class="field"><span>Package identifier prefix</span>
+          <input type="text" class="mono" x-model="$store.settings.form.identifier_prefix" :placeholder="$store.settings.data.identifier_prefix_suggested">
+          <small>New projects get <code x-text="($store.settings.form.identifier_prefix || $store.settings.data.identifier_prefix_suggested) + '.appname'"></code>.
+            Empty: derived from your existing projects.</small></label>
+        <label class="field"><span>Signing identity</span>
+          <select x-model="$store.settings.form.identity">
+            <option value="">None</option>
+            <template x-for="id in $store.settings.data.identities" :key="id"><option :value="id" x-text="id"></option></template>
+            <template x-if="$store.settings.form.identity && !$store.settings.data.identities.includes($store.settings.form.identity)">
+              <option :value="$store.settings.form.identity" x-text="$store.settings.form.identity + ' (not in keychain)'"></option>
+            </template>
+          </select>
+          <small x-show="!$store.settings.data.identities.length">No Developer ID Installer identities found in the keychain.</small></label>
+        <label class="field check"><input type="checkbox" x-model="$store.settings.form.sign_by_default">
+          <span>Sign packages by default<small>Projects can override this in their Signing tab.</small></span></label>
+      </div>
+    </template>
+    <div class="modal-foot">
+      <button @click="$store.settings.visible = false">Cancel</button>
+      <button class="primary" :disabled="!$store.settings.form || $store.settings.saving" @click="$store.settings.save()">Save</button>
+    </div>
   </div>
 </div>
 

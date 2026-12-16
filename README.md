@@ -36,7 +36,8 @@ export MACPKG_CLIENT_ID=<application-id>
 
 ```sh
 macpackager inspect ~/Downloads/Firefox\ 134.0.dmg      # bundle id, version, type
-macpackager init ~/Downloads/Firefox\ 134.0.dmg projects/firefox --prefix com.contoso.pkg
+macpackager config prefix com.contoso.pkg                # once: package identifier prefix
+macpackager init ~/Downloads/Firefox\ 134.0.dmg projects/firefox
 # edit projects/firefox/recipe.yaml: add files, scripts, Intune metadata, assignments
 macpackager build projects/firefox                      # -> projects/firefox/dist/Firefox-134.0.pkg
 macpackager publish projects/firefox                    # build + upload + assign
@@ -64,6 +65,10 @@ See [examples/firefox/recipe.yaml](examples/firefox/recipe.yaml) for a full reci
 ```sh
 uv run macpackager ui          # starts on http://127.0.0.1:8765 and opens the browser
 ```
+
+Projects can be created there too ("+ New package"): pick or drop an installer, check the
+detected values, then add files, scripts and assignments. The gear opens global settings
+(identifier prefix, signing).
 
 It only listens on localhost. The printed link contains a one-time token for this run;
 other browser tabs or sites can't use the API without it.
