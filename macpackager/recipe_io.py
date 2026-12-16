@@ -123,6 +123,8 @@ def _merge_value(old: Any, new: Any, path: tuple) -> Any:
         return _merge_seq(old, list(new), path)
     if not isinstance(new, (dict, list, tuple)) and old == new and isinstance(old, bool) == isinstance(new, bool):
         return old  # unchanged scalar: keep its original quoting style
+    if isinstance(old, (int, float)) and not isinstance(old, bool) and isinstance(new, str) and str(old) == new:
+        return old  # e.g. `version: 1.2` read as a number and sent back as "1.2": unchanged
     return _convert(new, path)
 
 
@@ -172,6 +174,21 @@ def render_recipe(path: Path, data: dict) -> str:
     doc = _load_rt(recipe_file(path))
     _merge_map(doc, data, ())
     return _dump(doc)
+
+
+def validate_text(recipe: Path, text: str) -> Project:
+    """Parse and validate `text` as if it were `recipe` (relative paths resolve the same). No write."""
+    recipe = recipe_file(recipe)
+    recipe.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".recipe-", suffix=".yaml", dir=str(recipe.parent))
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        project = load_project(Path(tmp))
+    finally:
+        os.unlink(tmp)
+    project.recipe = recipe
+    return project
 
 
 def write_text_validated(recipe: Path, text: str) -> Project:

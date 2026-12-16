@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/api.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/platform/macos-recipe.js"></script>
 <script src="/static/platform/macos.js"></script>
 <script defer src="/static/vendor/alpine-3.14.9.min.js"></script>
 </head>
@@ -106,13 +107,18 @@
                 </div>
                 <p class="muted small status-msg" x-text="detail.message"></p>
               </div>
-              <div class="actions">
-                <button disabled title="Editing arrives in M3">Edit</button>
+              <div class="actions" x-show="!editing">
+                <button :disabled="!!detail.error" @click="startEdit()">Edit</button>
                 <button :disabled="busy || !!detail.error" @click="build()">Build</button>
                 <button class="primary" :disabled="busy || !!detail.error || !$store.auth.configured" @click="publish()">Publish</button>
               </div>
+              <div class="actions" x-show="editing">
+                <span class="muted small unsaved" x-show="dirty">unsaved changes</span>
+                <button @click="cancelEdit()">Cancel</button>
+                <button class="primary" :disabled="!dirty || uploads.length" @click="openReview()">Review &amp; save</button>
+              </div>
             </div>
-            <div class="action-options">
+            <div class="action-options" x-show="!editing">
               <label>Signing
                 <select x-model="sign" :disabled="busy">
                   <option value="default" x-text="'Recipe / default (' + signingLabel + ')'"></option>
@@ -130,7 +136,212 @@
               <div class="card error-card"><strong>Invalid recipe:</strong> <span x-text="detail.error"></span></div>
             </template>
 
-            <div class="cards">
+            <!-- ======================= edit mode ======================= -->
+            <template x-if="editing && draft">
+              <div class="editor">
+                <nav class="steps" role="tablist">
+                  <template x-for="t in tabs" :key="t[0]">
+                    <button role="tab" :aria-selected="tab === t[0]" @click="tab = t[0]" x-text="t[1]"></button>
+                  </template>
+                </nav>
+
+                <div class="uploads" x-show="uploads.length">
+                  <template x-for="u in uploads" :key="u.name">
+                    <div class="task">
+                      <div class="task-label">Uploading <span x-text="u.name"></span>
+                        <span class="task-pct" x-text="fmt.pct(u.loaded, u.total) + '%'"></span></div>
+                      <div class="bar"><div class="bar-fill" :style="`width: ${fmt.pct(u.loaded, u.total)}%`"></div></div>
+                    </div>
+                  </template>
+                </div>
+
+                <!-- 1 Source -->
+                <section class="card form" x-show="tab === 'source'">
+                  <label class="field"><span>Name</span>
+                    <input type="text" x-model="draft.name" required>
+                    <small>Used for the package file name. The name shown in Company Portal is set under Intune.</small></label>
+                  <label class="field"><span>Installer</span>
+                    <div class="row">
+                      <input type="text" class="mono" x-model="draft.source" placeholder="/Users/you/Downloads/App.dmg or source/App.pkg">
+                      <button type="button" @click="chooseSource()">Choose…</button>
+                      <button type="button" @click="uploadSource()" title="Copy the installer into the project's source/ folder">Upload…</button>
+                    </div>
+                    <small>.dmg, .pkg or .app. A path relative to the project folder, or an absolute path on this Mac.</small></label>
+                  <label class="field"><span>Package identifier</span>
+                    <input type="text" class="mono" x-model="draft.identifier" placeholder="com.example.pkg.app">
+                    <small>Identifier of the generated pkg (receipt). Keep it stable between versions.</small></label>
+                  <div class="field-row">
+                    <label class="field"><span>Version</span>
+                      <input type="text" x-model="draft.version" placeholder="from the app">
+                      <small>Leave empty to use the app's version.</small></label>
+                    <label class="field"><span>App install folder</span>
+                      <input type="text" class="mono" x-model="draft.app_install_dir" placeholder="/Applications"></label>
+                  </div>
+                </section>
+
+                <!-- 2 Payload -->
+                <section class="card form" x-show="tab === 'payload'"
+                         :class="{ dropping: dropActive }"
+                         @dragover.prevent="dropActive = true" @dragleave.self="dropActive = false" @drop.prevent="onDrop($event)">
+                  <p class="muted small">Files added to the package, like dragging them into Composer. Drop files here to add them.</p>
+                  <table class="table edit-table" x-show="draft.files.length">
+                    <thead><tr><th>Source</th><th>Destination on the Mac</th><th>Mode</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="(f, i) in draft.files" :key="i">
+                        <tr>
+                          <td><input type="text" class="mono small" x-model="f.src"></td>
+                          <td><input type="text" class="mono small" x-model="f.dest" :class="{ invalid: f.dest && !f.dest.startsWith('/') }"></td>
+                          <td><input type="text" class="mono small mode" x-model="f.mode" placeholder="keep" :class="{ invalid: !modeValid(f.mode) }"></td>
+                          <td><button type="button" class="small" @click="draft.files.splice(i, 1)" title="Remove from the package">✕</button></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <div class="row add-row">
+                    <label class="inline">New files go to <input type="text" class="mono small" x-model="payloadFolder"></label>
+                    <button type="button" @click="uploadPayload()">Upload files…</button>
+                    <button type="button" @click="choosePayload()" title="Reference a file on this Mac instead of copying it into the project">From this Mac…</button>
+                  </div>
+                  <p class="note small" x-show="detail.source?.kind === 'pkg' && draft.files.length">
+                    Adding files to a vendor pkg re-wraps it: the vendor signature is lost (allowed for macOS PKG apps).</p>
+                </section>
+
+                <!-- 3 Scripts -->
+                <section class="card form" x-show="tab === 'scripts'">
+                  <table class="table">
+                    <tbody>
+                      <template x-for="slot in scriptSlots" :key="slot.key">
+                        <tr>
+                          <td><strong x-text="slot.label"></strong><div class="muted small">run by <span x-text="slot.runner"></span></div></td>
+                          <td class="mono small" x-text="slotPath(slot) || '—'"></td>
+                          <td class="nowrap">
+                            <template x-if="slotPath(slot)">
+                              <span>
+                                <button type="button" class="small" @click="editScript(slot)" :disabled="!editable(slotPath(slot))">Edit</button>
+                                <button type="button" class="small" @click="removeScript(slot)" title="Remove from the recipe (the file is kept)">Remove</button>
+                              </span>
+                            </template>
+                            <template x-if="!slotPath(slot)">
+                              <span>
+                                <button type="button" class="small" @click="newScript(slot)">New</button>
+                                <button type="button" class="small" @click="uploadScript(slot)">Upload…</button>
+                              </span>
+                            </template>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <template x-if="editor">
+                    <div class="script-editor">
+                      <div class="row"><strong x-text="editor.slot.label"></strong>
+                        <span class="mono small muted" x-text="editor.rel"></span>
+                        <span class="pill" x-show="scriptOriginal[editor.rel] === null">new file</span>
+                        <button type="button" class="small push" @click="editor = null">Close</button></div>
+                      <textarea class="code-edit" spellcheck="false" x-model="scriptDrafts[editor.rel]" @keydown="editorKeydown($event)"></textarea>
+                      <small class="muted">Saved together with the recipe. Scripts must exit 0 on success.</small>
+                    </div>
+                  </template>
+                </section>
+
+                <!-- 4 Intune -->
+                <section class="card form" x-show="tab === 'intune'">
+                  <div class="field-row">
+                    <label class="field"><span>Display name</span><input type="text" x-model="draft.intune.displayName" :placeholder="draft.name"></label>
+                    <label class="field"><span>Publisher</span><input type="text" x-model="draft.intune.publisher"></label>
+                  </div>
+                  <label class="field"><span>Description</span><textarea rows="3" x-model="draft.intune.description"></textarea></label>
+                  <div class="field-row">
+                    <label class="field"><span>Minimum macOS</span>
+                      <input type="text" x-model="draft.intune.minimumOS" placeholder="13.0" list="macos-versions"></label>
+                    <label class="field check"><input type="checkbox" x-model="draft.intune.ignoreVersionDetection">
+                      <span>Ignore app version<small>Treat any installed version as installed (for apps that update themselves).</small></span></label>
+                  </div>
+                  <datalist id="macos-versions"><option value="12.0"><option value="13.0"><option value="14.0"><option value="15.0"><option value="26.0"></datalist>
+                  <div class="field"><span>Icon</span>
+                    <div class="row">
+                      <div class="big-icon"><img x-show="draftIconUrl()" :src="draftIconUrl()" alt=""></div>
+                      <span class="mono small" x-text="draft.intune.icon || 'extracted from the app'"></span>
+                      <button type="button" class="small" @click="uploadIcon()">Upload…</button>
+                      <button type="button" class="small" @click="chooseIcon()">Choose…</button>
+                      <button type="button" class="small" x-show="draft.intune.icon" @click="draft.intune.icon = ''">Use app icon</button>
+                    </div></div>
+                  <details class="more" :open="draft.intune.developer || draft.intune.owner || draft.intune.notes || draft.intune.informationUrl || draft.intune.privacyUrl">
+                    <summary>More details</summary>
+                    <div class="field-row">
+                      <label class="field"><span>Developer</span><input type="text" x-model="draft.intune.developer"></label>
+                      <label class="field"><span>Owner</span><input type="text" x-model="draft.intune.owner"></label>
+                    </div>
+                    <div class="field-row">
+                      <label class="field"><span>Information URL</span><input type="url" x-model="draft.intune.informationUrl"></label>
+                      <label class="field"><span>Privacy URL</span><input type="url" x-model="draft.intune.privacyUrl"></label>
+                    </div>
+                    <label class="field"><span>Notes</span><textarea rows="2" x-model="draft.intune.notes"></textarea></label>
+                  </details>
+                  <label class="field"><span>Intune app id</span>
+                    <input type="text" class="mono" x-model="draft.intune.appId" placeholder="empty: Publish creates a new app">
+                    <small>Set automatically after the first publish. Clearing it makes the next Publish create a new app.</small></label>
+                </section>
+
+                <!-- 5 Assignments -->
+                <section class="card form" x-show="tab === 'assign'">
+                  <p class="note small">Publish replaces all assignments of the app in Intune with this list.</p>
+                  <p class="muted small" x-show="!$store.auth.signedIn">Sign in to search groups by name. You can also type a group name or object id.</p>
+                  <table class="table edit-table" x-show="draft.intune.assignments.length">
+                    <thead><tr><th>Intent</th><th>Target</th><th>Exclude</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="(a, i) in draft.intune.assignments" :key="i">
+                        <tr>
+                          <td><select x-model="a.intent">
+                            <option value="required">Required</option>
+                            <option value="available">Available</option>
+                            <option value="uninstall">Uninstall</option>
+                          </select></td>
+                          <td class="combo">
+                            <input type="text" :value="groupFieldValue(i)" @input="groupInput(i, $event.target.value)"
+                                   @focus="groupRow = i" @blur="closeGroupSearch(i)" placeholder="Search groups…">
+                            <div class="combo-list" x-show="groupRow === i">
+                              <button type="button" @mousedown.prevent="pickGroup(i, 'allDevices')">All devices</button>
+                              <button type="button" @mousedown.prevent="pickGroup(i, 'allUsers')">All users</button>
+                              <template x-for="g in groupResults" :key="g.id">
+                                <button type="button" @mousedown.prevent="pickGroup(i, g.id, g.displayName)">
+                                  <span x-text="g.displayName"></span> <span class="muted small" x-text="g.description || ''"></span></button>
+                              </template>
+                            </div>
+                            <div class="mono small muted" x-show="groupNames[a.group]" x-text="a.group"></div>
+                          </td>
+                          <td><input type="checkbox" x-model="a.exclude" :disabled="a.group === 'allDevices' || a.group === 'allUsers'"></td>
+                          <td><button type="button" class="small" @click="draft.intune.assignments.splice(i, 1)">✕</button></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <button type="button" @click="addAssignment()">+ Add assignment</button>
+                </section>
+
+                <!-- 6 Signing -->
+                <section class="card form" x-show="tab === 'signing'">
+                  <label class="field"><span>Sign this package</span>
+                    <select x-model="draft.signing.enabled">
+                      <option value="">Use the global default</option>
+                      <option value="true">Always sign</option>
+                      <option value="false">Never sign</option>
+                    </select>
+                    <small>Vendor pkgs that are passed through unchanged are never re-signed.</small></label>
+                  <label class="field"><span>Signing identity</span>
+                    <select x-model="draft.signing.identity">
+                      <option value="">Use the global identity</option>
+                      <template x-for="id in identities" :key="id"><option :value="id" x-text="id"></option></template>
+                      <template x-if="draft.signing.identity && !identities.includes(draft.signing.identity)">
+                        <option :value="draft.signing.identity" x-text="draft.signing.identity + ' (not in keychain)'"></option>
+                      </template>
+                    </select>
+                    <small x-show="!identities.length">No Developer ID Installer identities found in the keychain.</small></label>
+                </section>
+              </div>
+            </template>
+
+            <div class="cards" x-show="!editing">
               <!-- ① Source -->
               <div class="card">
                 <h3><span class="step">1</span> Source</h3>
@@ -261,7 +472,7 @@
               </div>
             </div>
 
-            <details class="card yaml" :open="showYaml" @toggle="showYaml = $event.target.open">
+            <details class="card yaml" x-show="!editing" :open="showYaml" @toggle="showYaml = $event.target.open">
               <summary>recipe.yaml <span class="muted small mono" x-text="detail.recipe_path"></span></summary>
               <pre x-text="detail.yaml"></pre>
             </details>
@@ -280,6 +491,30 @@
             <span class="mono small muted" x-text="script?.path"></span>
             <button class="small" @click="script = null">Close</button></div>
           <pre class="script" x-text="script?.content"></pre>
+        </div>
+      </div>
+
+      <!-- review & save -->
+      <div class="modal" x-show="review" x-transition.opacity @keydown.escape.window="review = null" @click.self="review = null">
+        <div class="modal-box">
+          <div class="modal-head"><strong>Review changes</strong>
+            <button class="small" @click="review = null">Back to editing</button></div>
+          <div class="review-body">
+            <template x-if="review && !review.valid">
+              <div class="card error-card"><strong>The recipe would be invalid:</strong> <span x-text="review.error"></span></div>
+            </template>
+            <p class="muted" x-show="review && !review.changed">No changes.</p>
+            <template x-for="d in (review?.diffs || []).filter((x) => x.changed)" :key="d.file">
+              <div class="diff">
+                <div class="diff-file mono small"><span x-text="d.file"></span> <span class="pill" x-show="d.new">new</span></div>
+                <pre><template x-for="(l, i) in d.lines.slice(2)" :key="i"><div :class="l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : l.startsWith('@@') ? 'hunk' : ''" x-text="l || ' '"></div></template></pre>
+              </div>
+            </template>
+          </div>
+          <div class="modal-foot">
+            <button @click="review = null">Back</button>
+            <button class="primary" :disabled="!review?.valid || !review?.changed || saving" @click="save()">Save</button>
+          </div>
         </div>
       </div>
     </div>
@@ -336,6 +571,29 @@
     </details>
   </aside>
 </main>
+
+<div class="modal" x-data x-show="$store.picker.visible" x-transition.opacity
+     @keydown.escape.window="$store.picker.visible && $store.picker.cancel()" @click.self="$store.picker.cancel()">
+  <div class="modal-box picker">
+    <div class="modal-head"><strong x-text="$store.picker.title"></strong>
+      <button class="small" @click="$store.picker.cancel()">Cancel</button></div>
+    <div class="picker-path row">
+      <button class="small" :disabled="!$store.picker.parent" @click="$store.picker.load($store.picker.parent)">↑</button>
+      <input type="text" class="mono small" :value="$store.picker.path" @keydown.enter="$store.picker.load($event.target.value)">
+      <label class="inline small"><input type="checkbox" x-model="$store.picker.showHidden" @change="$store.picker.load($store.picker.path)"> hidden</label>
+    </div>
+    <p class="err-text small picker-error" x-show="$store.picker.error" x-text="$store.picker.error"></p>
+    <ul class="picker-list">
+      <template x-for="e in $store.picker.entries" :key="e.path">
+        <li><button :class="{ dim: e.type !== 'dir' && !$store.picker.selectable(e) }" @click="$store.picker.click(e)">
+          <span class="picker-icon" x-text="e.type === 'dir' ? '📁' : e.type === 'installer' ? '📦' : '📄'"></span>
+          <span class="picker-name" x-text="e.name"></span>
+          <span class="muted small" x-text="e.size != null ? fmt.bytes(e.size) : ''"></span></button></li>
+      </template>
+      <li class="muted small" x-show="!$store.picker.entries.length && !$store.picker.error">Empty folder</li>
+    </ul>
+  </div>
+</div>
 
 <div class="toasts" x-data>
   <template x-for="t in $store.toast.items" :key="t.id">

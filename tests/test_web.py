@@ -423,6 +423,90 @@ class MacosApiTest(WebBase):
             gate.set()
             self.assertTrue(self.app.state.ctx.jobs.get(first["id"]).wait(5))
 
+    # -- editing (M3) --------------------------------------------------------------------
+    def detail(self):
+        return self.client.get("/api/macos/projects/demo").json()
+
+    def test_save_dry_run_and_write(self):
+        d = self.detail()
+        recipe = d["recipe"]
+        recipe["intune"]["description"] = "changed"
+        recipe["scripts"] = {"postinstall": "scripts/postinstall.sh"}
+        body = {"recipe": recipe, "scripts": {"scripts/postinstall.sh": "#!/bin/sh\r\nexit 0"},
+                "expected_sha": d["yaml_sha"]}
+        r = self.client.put("/api/macos/projects/demo?dry_run=true", headers=H, json=body).json()
+        self.assertTrue(r["valid"], r)
+        self.assertTrue(r["changed"])
+        files = {x["file"]: x for x in r["diffs"]}
+        self.assertIn("+  description: changed", files["recipe.yaml"]["lines"])
+        self.assertTrue(files["scripts/postinstall.sh"]["new"])
+        script = self.projects / "demo" / "scripts" / "postinstall.sh"
+        self.assertFalse(script.exists())                       # dry run leaves no trace
+
+        saved = self.client.put("/api/macos/projects/demo", headers=H, json=body).json()
+        self.assertEqual(saved["recipe"]["intune"]["description"], "changed")
+        self.assertEqual(script.read_text(), "#!/bin/sh\nexit 0\n")
+        self.assertEqual(script.stat().st_mode & 0o777, 0o755)
+        self.assertNotEqual(saved["yaml_sha"], d["yaml_sha"])
+
+        # stale sha -> 409, nothing written
+        body["recipe"]["intune"]["description"] = "again"
+        r = self.client.put("/api/macos/projects/demo", headers=H, json=body)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("description: changed", (self.projects / "demo" / "recipe.yaml").read_text())
+
+    def test_invalid_save_rolls_back_scripts(self):
+        d = self.detail()
+        recipe = d["recipe"]
+        recipe["files"][0]["mode"] = "999"                       # invalid mode
+        recipe["scripts"] = {"preinstall": "scripts/pre.sh"}
+        body = {"recipe": recipe, "scripts": {"scripts/pre.sh": "#!/bin/sh\n",
+                                              "scripts/intune-post.sh": "#!/bin/sh\necho changed\n"},
+                "expected_sha": d["yaml_sha"]}
+        r = self.client.put("/api/macos/projects/demo?dry_run=true", headers=H, json=body).json()
+        self.assertFalse(r["valid"])
+        self.assertIn("mode", r["error"])
+        r = self.client.put("/api/macos/projects/demo", headers=H, json=body)
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse((self.projects / "demo" / "scripts" / "pre.sh").exists())
+        self.assertEqual((self.projects / "demo" / "scripts" / "intune-post.sh").read_text(), "#!/bin/sh\necho hi\n")
+        self.assertEqual(self.detail()["yaml_sha"], d["yaml_sha"])
+
+    def test_scripts_must_stay_in_scripts_folder(self):
+        d = self.detail()
+        for rel in ("../evil.sh", "files/x.sh", "/tmp/x.sh", "scripts/.hidden.sh"):
+            r = self.client.put("/api/macos/projects/demo?dry_run=true", headers=H,
+                                json={"recipe": d["recipe"], "scripts": {rel: "x"}})
+            self.assertEqual(r.status_code, 400, rel)
+
+    def test_uploads(self):
+        def up(kind, name, data=b"data", **params):
+            return self.client.post("/api/macos/projects/demo/upload", headers=H,
+                                    params={"kind": kind, **params}, files={"file": (name, data)})
+
+        r = up("file", "com.example.plist")
+        self.assertEqual(r.json()["rel"], "files/com.example.plist")
+        self.assertEqual(up("file", "com.example.plist").status_code, 409)
+        self.assertTrue(up("file", "com.example.plist", b"new", overwrite="true").json()["replaced"])
+        self.assertEqual((self.projects / "demo" / "files" / "com.example.plist").read_bytes(), b"new")
+        self.assertEqual(up("icon", "logo.gif").status_code, 400)
+        self.assertEqual(up("icon", "logo.png", b"\x89PNG").json()["rel"], "files/logo.png")
+        self.assertEqual(up("source", "App.dmg").json()["rel"], "source/App.dmg")
+        self.assertEqual(up("source", "App.zip").status_code, 400)
+        s = up("script", "post.sh", b"#!/bin/sh\n").json()
+        self.assertEqual((self.projects / "demo" / s["rel"]).stat().st_mode & 0o777, 0o755)
+        self.assertEqual(up("file", ".hidden").status_code, 400)
+        self.assertEqual(up("file", "../../escape.txt").json()["rel"], "files/escape.txt")  # basename only
+        self.assertEqual(up("bogus", "x").status_code, 400)
+        self.assertEqual(self.client.post("/api/macos/projects/demo/upload", params={"kind": "file"},
+                                          files={"file": ("x", b"x")}).status_code, 403)  # no CSRF header
+
+        self.assertEqual(self.client.get("/api/macos/projects/demo/raw", params={"rel": "files/logo.png"}).status_code, 200)
+        self.assertEqual(self.client.get("/api/macos/projects/demo/raw", params={"rel": "recipe.yaml"}).status_code, 404)
+        f = self.client.get("/api/macos/projects/demo/file", params={"rel": "scripts/intune-post.sh"}).json()
+        self.assertIn("echo hi", f["content"])
+        self.assertEqual(self.client.get("/api/macos/projects/demo/file", params={"rel": "../broken/recipe.yaml"}).status_code, 400)
+
     def test_publish_requires_auth_config(self):
         from macpackager.web.app import create_app
 

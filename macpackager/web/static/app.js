@@ -89,6 +89,54 @@ document.addEventListener("alpine:init", () => {
     dismiss(id) { this.items = this.items.filter((i) => i.id !== id); },
   });
 
+  // -- file picker (browses the Mac running the server: home folder and /Volumes) -----
+  // const path = await Alpine.store("picker").open({ title, accept: "installer" | "file" | "image" | "any" })
+  Alpine.store("picker", {
+    visible: false,
+    title: "",
+    accept: "any",
+    path: "",
+    parent: null,
+    entries: [],
+    error: null,
+    showHidden: false,
+    _resolve: null,
+
+    open({ title = "Choose a file", accept = "any", start = null } = {}) {
+      Object.assign(this, { visible: true, title, accept, error: null, entries: [] });
+      this.load(start);
+      return new Promise((resolve) => { this._resolve = resolve; });
+    },
+    async load(path) {
+      try {
+        const q = new URLSearchParams();
+        if (path) q.set("path", path);
+        if (this.showHidden) q.set("show_hidden", "true");
+        const r = await api.get(`/api/fs/browse?${q}`);
+        Object.assign(this, { path: r.path, parent: r.parent, entries: r.entries, error: null });
+      } catch (e) {
+        this.error = e.message;
+      }
+    },
+    selectable(e) {
+      if (e.type === "dir") return false;
+      if (this.accept === "installer") return e.type === "installer";
+      if (this.accept === "image") return /\.(png|jpe?g)$/i.test(e.name);
+      if (this.accept === "file") return e.type === "file";
+      return true;
+    },
+    click(e) {
+      if (e.type === "dir") return this.load(e.path);
+      if (this.selectable(e)) this.choose(e.path);
+    },
+    choose(path) {
+      this.visible = false;
+      if (this._resolve) this._resolve(path);
+      this._resolve = null;
+    },
+    cancel() { this.choose(null); },
+  });
+
   // -- job console ------------------------------------------------------------------
   Alpine.store("console", {
     job: null,           // {id, title, kind, project, status, error, result}

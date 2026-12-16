@@ -36,7 +36,7 @@ Not yet verified:
   logic is tested, the actual `productbuild --sign` call is not.
 - `available` and `uninstall` assignment intents.
 
-**Phase 1b (web UI) is in progress.** M0 (engine), M1 (backend skeleton) and M2 (project list, project view, Build/Publish with live log) are done; next is M3 (editing). Plan, decisions and milestones: `PLAN.md` section 5.
+**Phase 1b (web UI) is in progress.** M0 (engine), M1 (backend skeleton), M2 (project list, project view, Build/Publish with live log) and M3 (editing) are done; next is M4 (new-package wizard). Plan, decisions and milestones: `PLAN.md` section 5.
 
 ## Environment
 
@@ -60,7 +60,7 @@ Not yet verified:
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 53 tests, ~8 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 63 tests, ~8 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -86,11 +86,11 @@ uv run macpackager ui
 | `macpackager/web/app.py` | FastAPI app factory + security middleware (Host check, per-launch token → cookie, CSRF header) |
 | `macpackager/web/jobs.py` | `JobManager`: one worker thread, per-job event buffer, `macpackager` log capture |
 | `macpackager/web/auth.py` | `AuthService`: silent tokens for API calls, device code only inside jobs (`device_code` event) |
-| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps` |
+| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=` |
 | `macpackager/web/api_common.py` | `/api/info`, `/api/auth/*`, `/api/groups`, `/api/jobs` (+ SSE), `/api/settings`, `/api/fs/browse` |
 | `macpackager/web/server.py` | `macpackager ui`: binds 127.0.0.1, prints/opens the tokenised URL |
-| `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell, auth/console/toast stores), `platform/macos.js`, `api.js` (fetch + SSE), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
-| `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph, workflow, groups), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE) |
+| `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell, auth/console/toast stores), `platform/macos.js` (list, detail, edit mode), `platform/macos-recipe.js` (pure draft ↔ recipe conversion), `api.js` (fetch + SSE + XHR upload), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
+| `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph, workflow, groups), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE, save/upload), `test_web_js` (jsc: draft↔recipe round trip, Alpine expression + JS syntax) |
 
 **The engine is UI-agnostic on purpose.** All logic lives in the modules above. The
 CLI is a thin layer, and the web UI should be one too: call `load_project`, `build`,
@@ -145,10 +145,20 @@ resume of a running job after reload. Checked: API against the real projects, JS
 Alpine expression syntax via JavaScriptCore (`jsc`); confirmed by the user in the browser
 (light/dark, build, publish, force upload).
 
-**Next: M3 (editing):** the six sections become forms; `PUT /api/macos/projects/{name}`
-with `?dry_run=1` returning the YAML diff (`recipe_io.render_recipe`), save via
-`recipe_io.save_recipe`; file uploads into `files/` and `scripts/` (python-multipart);
-script editor; group search in the assignment editor (`/api/groups`).
+**M3 done (editing):** Edit turns the project view into six tabs (Source, Payload,
+Scripts, Intune, Assignments, Signing). Source/icon/payload by path (server-side file
+picker, home + /Volumes) or upload (XHR with progress; 409 → "replace?"); payload drag &
+drop; script editor (new from template / upload / edit, scripts/ folder only); group search
+combobox (signed in) or free text; signing per project. "Review & save" shows unified diffs
+of recipe.yaml and scripts plus validation; Save writes scripts + recipe together.
+Checked: tests (incl. byte-identical round trip of the real recipes through the JS
+conversion); not yet clicked through in a browser.
+
+**Next: M4 (new-package wizard):** "+ New package" → choose/upload installer → inspect
+(`sources.open_source` as a job: DMG mount / pkg expand can take a while) → prefill name,
+identifier (prefix setting), publisher, version, icon → create the project folder with
+`recipe_io.save_recipe` (keep the CLI template's comments: render the template first) →
+continue in the same six tabs. Consider a global "identifier prefix" setting.
 
 Notes for the web layer:
 - API requests must never trigger an interactive sign-in: use `ctx.auth.graph()` (silent,

@@ -24,6 +24,24 @@ function macosView() {
     forceUpload: false,
     iconBust: Date.now(),
 
+    // editing (M3)
+    editing: false,
+    tab: "source",
+    draft: null,
+    scriptDrafts: {},       // rel -> content being edited
+    scriptOriginal: {},     // rel -> content on disk when loaded (null = new file)
+    editor: null,           // {slot, rel} for the open script editor
+    payloadFolder: "/Library/Preferences",
+    uploads: [],            // {name, loaded, total}
+    review: null,           // dry-run result
+    saving: false,
+    identities: [],
+    groupQuery: {},         // assignment row index -> search text
+    groupResults: [],
+    groupRow: null,
+    _groupTimer: null,
+    dropActive: false,
+
     async init() {
       await this.loadProjects();
       let saved = null;
@@ -32,7 +50,8 @@ function macosView() {
       if (first) await this.open(first.name);
       bus.addEventListener("job-finished", (ev) => this.onJobFinished(ev.detail));
       bus.addEventListener("auth-changed", () => this.loadLive());
-      window.addEventListener("focus", () => this.loadProjects());
+      window.addEventListener("focus", () => { if (!this.editing) this.loadProjects(); });
+      window.addEventListener("beforeunload", (ev) => { if (this.editing && this.dirty) { ev.preventDefault(); ev.returnValue = ""; } });
     },
 
     status(s) { return MACOS_STATUS[s] || { label: s, cls: "" }; },
@@ -48,6 +67,9 @@ function macosView() {
     },
 
     async open(name) {
+      if (name === this.selected) return;
+      if (this.editing && this.dirty && !confirm("Discard unsaved changes?")) return;
+      this.editing = false;
       this.selected = name;
       this.script = null;
       this.showYaml = false;
@@ -162,6 +184,237 @@ function macosView() {
       } catch (e) {
         Alpine.store("toast").error(e.message);
       }
+    },
+
+    // -- editing (M3) -------------------------------------------------------------------
+    tabs: [
+      ["source", "1 Source"], ["payload", "2 Payload"], ["scripts", "3 Scripts"],
+      ["intune", "4 Intune"], ["assign", "5 Assignments"], ["signing", "6 Signing"],
+    ],
+    scriptSlots: MACOS_SCRIPT_SLOTS,
+
+    async startEdit() {
+      if (!this.detail || this.detail.error) return;
+      this.draft = macosDraftFromRecipe(this.detail.recipe);
+      Object.assign(this, { scriptDrafts: {}, scriptOriginal: {}, editor: null, review: null, editing: true,
+                            groupQuery: {}, groupResults: [], groupRow: null });
+      this.tab = "source";
+      try { this.identities = (await api.get("/api/settings")).identities; } catch { this.identities = []; }
+    },
+    cancelEdit() {
+      if (this.dirty && !confirm("Discard unsaved changes?")) return;
+      this.editing = false;
+      this.draft = null;
+    },
+    recipeOut() { return macosRecipeFromDraft(Alpine.raw(this.draft), this.detail.recipe); },
+    changedScripts() {
+      const out = {};
+      for (const [rel, content] of Object.entries(this.scriptDrafts)) {
+        if (content !== this.scriptOriginal[rel]) out[rel] = content;
+      }
+      return out;
+    },
+    get dirty() {
+      if (!this.editing || !this.draft) return false;
+      return JSON.stringify(this.recipeOut()) !== JSON.stringify(macosRecipeFromDraft(macosDraftFromRecipe(this.detail.recipe), this.detail.recipe))
+        || Object.keys(this.changedScripts()).length > 0;
+    },
+    async openReview() {
+      try {
+        this.review = await api.put(`/api/macos/projects/${encodeURIComponent(this.selected)}?dry_run=true`,
+          { recipe: this.recipeOut(), scripts: this.changedScripts(), expected_sha: this.detail.yaml_sha });
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+      }
+    },
+    async save() {
+      this.saving = true;
+      try {
+        this.detail = await api.put(`/api/macos/projects/${encodeURIComponent(this.selected)}`,
+          { recipe: this.recipeOut(), scripts: this.changedScripts(), expected_sha: this.detail.yaml_sha });
+        Object.assign(this, { review: null, editing: false, draft: null, iconBust: Date.now() });
+        Alpine.store("toast").show("Saved", "ok");
+        this.loadProjects();
+        this.loadLive();
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+      } finally {
+        this.saving = false;
+      }
+    },
+
+    // uploads ------------------------------------------------------------------------------
+    async uploadOne(kind, file) {
+      const url = (overwrite) => `/api/macos/projects/${encodeURIComponent(this.selected)}/upload?kind=${kind}` +
+        (overwrite ? "&overwrite=true" : "");
+      const entry = { name: file.name, loaded: 0, total: file.size };
+      this.uploads.push(entry);
+      const progress = (loaded, total) => { entry.loaded = loaded; entry.total = total; };
+      try {
+        try {
+          return await api.upload(url(false), file, progress);
+        } catch (e) {
+          if (e.status !== 409 || !confirm(`${e.message}. Replace it?`)) throw e;
+          return await api.upload(url(true), file, progress);
+        }
+      } catch (e) {
+        Alpine.store("toast").error(`Upload of ${file.name} failed: ${e.message}`);
+        return null;
+      } finally {
+        this.uploads = this.uploads.filter((u) => u !== entry);
+      }
+    },
+    pickFiles(accept, multiple = false) {
+      return new Promise((resolve) => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.multiple = multiple;
+        if (accept) input.accept = accept;
+        input.onchange = () => resolve([...input.files]);
+        input.click();
+      });
+    },
+    async uploadSource() {
+      const [file] = await this.pickFiles(".dmg,.pkg,.mpkg");
+      if (!file) return;
+      const r = await this.uploadOne("source", file);
+      if (r) this.draft.source = r.rel;
+    },
+    async chooseSource() {
+      const path = await Alpine.store("picker").open({ title: "Choose the installer (.dmg, .pkg or .app)", accept: "installer" });
+      if (path) this.draft.source = path;
+    },
+
+    // payload ------------------------------------------------------------------------------
+    destFor(name) {
+      const folder = (this.payloadFolder || "/").replace(/\/+$/, "");
+      return `${folder}/${name}`;
+    },
+    async addPayloadFiles(files) {
+      for (const file of files) {
+        const r = await this.uploadOne("file", file);
+        if (r) this.draft.files.push({ src: r.rel, dest: this.destFor(file.name), mode: "0644" });
+      }
+    },
+    async uploadPayload() { await this.addPayloadFiles(await this.pickFiles(null, true)); },
+    async choosePayload() {
+      const path = await Alpine.store("picker").open({ title: "Add a file from this Mac (referenced, not copied)", accept: "any" });
+      if (path) this.draft.files.push({ src: path, dest: this.destFor(path.split("/").pop()), mode: "0644" });
+    },
+    onDrop(ev) {
+      this.dropActive = false;
+      const files = [...(ev.dataTransfer?.files || [])];
+      if (files.length) this.addPayloadFiles(files);
+    },
+    modeValid(m) { return !m || /^0?[0-7]{3}$/.test(m); },
+
+    // scripts ------------------------------------------------------------------------------
+    slotPath(slot) {
+      return slot.where === "scripts" ? this.draft.scripts[slot.key] : this.draft.intune[slot.key];
+    },
+    setSlotPath(slot, value) {
+      if (slot.where === "scripts") this.draft.scripts[slot.key] = value;
+      else this.draft.intune[slot.key] = value;
+    },
+    editable(rel) { return !!rel && !rel.startsWith("/") && rel.startsWith("scripts/") && !rel.includes(".."); },
+    async editScript(slot) {
+      const rel = this.slotPath(slot);
+      if (!this.editable(rel)) {
+        Alpine.store("toast").error("Only scripts inside the project's scripts/ folder can be edited here.");
+        return;
+      }
+      if (!(rel in this.scriptDrafts)) {
+        try {
+          const f = await api.get(`/api/macos/projects/${encodeURIComponent(this.selected)}/file?rel=${encodeURIComponent(rel)}`);
+          this.scriptDrafts[rel] = f.content;
+          this.scriptOriginal[rel] = f.content;
+        } catch (e) {
+          if (e.status !== 404) { Alpine.store("toast").error(e.message); return; }
+          this.scriptDrafts[rel] = MACOS_SCRIPT_TEMPLATES[slot.where];
+          this.scriptOriginal[rel] = null;
+        }
+      }
+      this.editor = { slot, rel };
+    },
+    async newScript(slot) {
+      let rel = slot.file;
+      const used = new Set(this.scriptSlots.map((s) => this.slotPath(s)).filter(Boolean));
+      for (let i = 2; used.has(rel); i++) rel = slot.file.replace(/\.sh$/, `-${i}.sh`);
+      this.setSlotPath(slot, rel);
+      await this.editScript(slot);
+    },
+    async uploadScript(slot) {
+      const [file] = await this.pickFiles(".sh,.zsh,.bash,.py,text/x-shellscript");
+      if (!file) return;
+      const r = await this.uploadOne("script", file);
+      if (r) {
+        delete this.scriptDrafts[r.rel];
+        this.setSlotPath(slot, r.rel);
+      }
+    },
+    removeScript(slot) {
+      if (this.editor && this.editor.slot.key === slot.key) this.editor = null;
+      this.setSlotPath(slot, "");
+    },
+    editorKeydown(ev) {
+      if (ev.key !== "Tab") return;
+      ev.preventDefault();
+      const el = ev.target;
+      const [a, b] = [el.selectionStart, el.selectionEnd];
+      el.setRangeText("    ", a, b, "end");
+      this.scriptDrafts[this.editor.rel] = el.value;
+    },
+
+    // icon -----------------------------------------------------------------------------------
+    draftIconUrl() {
+      const icon = this.draft?.intune.icon;
+      if (!icon) return null;
+      if (!icon.startsWith("/")) return `/api/macos/projects/${encodeURIComponent(this.selected)}/raw?rel=${encodeURIComponent(icon)}&v=${this.iconBust}`;
+      return icon === this.detail.recipe?.intune?.icon && this.detail.has_icon ? this.iconUrl() : null;
+    },
+    async uploadIcon() {
+      const [file] = await this.pickFiles(".png,.jpg,.jpeg");
+      if (!file) return;
+      const r = await this.uploadOne("icon", file);
+      if (r) { this.draft.intune.icon = r.rel; this.iconBust = Date.now(); }
+    },
+    async chooseIcon() {
+      const path = await Alpine.store("picker").open({ title: "Choose an icon (PNG or JPG)", accept: "image" });
+      if (path) this.draft.intune.icon = path;
+    },
+
+    // assignments --------------------------------------------------------------------------
+    addAssignment() {
+      this.draft.intune.assignments.push({ intent: "required", group: "", exclude: false, _hadExclude: false });
+    },
+    groupInput(i, text) {
+      this.groupQuery[i] = text;
+      this.draft.intune.assignments[i].group = text;   // a typed name or id also works (resolved on publish)
+      this.groupRow = i;
+      clearTimeout(this._groupTimer);
+      if (!Alpine.store("auth").signedIn || text.trim().length < 2) { this.groupResults = []; return; }
+      this._groupTimer = setTimeout(async () => {
+        try {
+          const results = await api.get(`/api/groups?q=${encodeURIComponent(text.trim())}`);
+          if (this.groupRow === i) this.groupResults = results;
+        } catch { this.groupResults = []; }
+      }, 300);
+    },
+    pickGroup(i, id, name) {
+      const a = this.draft.intune.assignments[i];
+      a.group = id;
+      if (id === "allDevices" || id === "allUsers") a.exclude = false;
+      if (name) this.groupNames = { ...this.groupNames, [id]: name };
+      this.groupQuery[i] = undefined;
+      this.groupResults = [];
+      this.groupRow = null;
+    },
+    groupFieldValue(i) {
+      const q = this.groupQuery[i];
+      return q !== undefined ? q : this.groupLabel(this.draft.intune.assignments[i].group);
+    },
+    closeGroupSearch(i) {
+      setTimeout(() => { if (this.groupRow === i) { this.groupRow = null; this.groupResults = []; this.groupQuery[i] = undefined; } }, 200);
     },
   };
 }

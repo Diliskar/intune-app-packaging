@@ -5,11 +5,17 @@ lives in the engine (project/workflow/recipe_io); this module only translates.
 """
 from __future__ import annotations
 
+import contextlib
+import difflib
+import hashlib
+import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -17,7 +23,7 @@ from .. import workflow
 from ..builder import BuildResult, _safe
 from ..intune.content import APPS, portal_url
 from ..project import ICON_TYPES, Project, load_project
-from ..recipe_io import read_recipe, recipe_file
+from ..recipe_io import read_recipe, recipe_file, render_recipe, validate_text, write_text_validated
 from ..state import load_state
 from ..util import PackagingError, log
 from .api_common import get_ctx
@@ -38,6 +44,21 @@ def project_dir(ctx: WebContext, name: str) -> Path:
     if d.parent != ctx.projects_dir or not (d / "recipe.yaml").is_file():
         raise HTTPException(404, f"no such project: {name}")
     return d
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def project_path(d: Path, rel: str, under: Optional[str] = None) -> Path:
+    """Resolve `rel` inside project dir `d` (optionally inside its `under` subfolder); no escaping."""
+    if not rel or rel.startswith("/") or "\0" in rel:
+        raise HTTPException(400, f"invalid path: {rel!r}")
+    base = (d / under).resolve() if under else d.resolve()
+    p = (d / rel).resolve()
+    if not p.is_relative_to(base) or p == base or any(part.startswith(".") for part in p.relative_to(d).parts):
+        raise HTTPException(400, f"path must be inside {under or 'the project'}/: {rel}")
+    return p
 
 
 def _file_info(path: Optional[Path], base: Path) -> Optional[dict]:
@@ -153,7 +174,8 @@ def get_project(name: str, ctx: WebContext = Depends(get_ctx)):
         data = read_recipe(recipe)
     except PackagingError:
         data = {}  # unparsable YAML: still return the raw text so the user can see what's wrong
-    out = {"name": name, "path": str(d), "recipe_path": str(recipe), "yaml": recipe.read_text(),
+    text = recipe.read_text()
+    out = {"name": name, "path": str(d), "recipe_path": str(recipe), "yaml": text, "yaml_sha": _sha(text),
            "recipe": data, "dist": _dist(d), "active_job": _active_job(ctx, name)}
     try:
         project = load_project(d)
@@ -293,3 +315,142 @@ def list_apps(ctx: WebContext = Depends(get_ctx)):
                     "primaryBundleId": a.get("primaryBundleId"), "primaryBundleVersion": a.get("primaryBundleVersion"),
                     "project": linked.get(a["id"])} for a in apps),
                   key=lambda a: (a["displayName"] or "").lower())
+
+
+# -- editing (M3) ----------------------------------------------------------------------------
+
+MAX_TEXT = 512 * 1024
+UPLOAD_KINDS = {
+    "file": ("files", None),
+    "script": ("scripts", None),
+    "icon": ("files", set(ICON_TYPES)),
+    "source": ("source", {".dmg", ".pkg", ".mpkg"}),
+}
+
+
+class SaveIn(BaseModel):
+    recipe: dict                          # the full recipe as plain data
+    scripts: Dict[str, str] = {}          # project-relative path under scripts/ -> new content
+    expected_sha: Optional[str] = None    # yaml_sha from the detail; guards against concurrent edits
+
+
+def _diff(name: str, before: str, after: str) -> dict:
+    lines = [line.rstrip("\n") for line in difflib.unified_diff(
+        before.splitlines(keepends=True), after.splitlines(keepends=True),
+        fromfile=f"a/{name}", tofile=f"b/{name}", n=3)]
+    return {"file": name, "changed": bool(lines), "new": before == "" and after != "", "lines": lines}
+
+
+def _norm_script(content: str) -> str:
+    content = content.replace("\r\n", "\n")
+    return content if content.endswith("\n") or not content else content + "\n"
+
+
+@contextlib.contextmanager
+def _staged_scripts(paths: Dict[Path, str], only_missing: bool):
+    """Write script contents; on exit (only_missing: always, else on error) restore what was there."""
+    backups: Dict[Path, Optional[bytes]] = {}
+    ok = False
+    try:
+        for path, content in paths.items():
+            if only_missing and path.exists():
+                continue
+            backups[path] = path.read_bytes() if path.exists() else None
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            path.chmod(0o755)
+        yield
+        ok = True
+    finally:
+        if only_missing or not ok:
+            for path, data in backups.items():
+                if data is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(data)
+
+
+@router.put("/projects/{name}")
+def save_project(name: str, body: SaveIn, dry_run: bool = False, ctx: WebContext = Depends(get_ctx)):
+    """Save recipe + scripts. With ?dry_run=true: return the diffs and validation result only."""
+    d = project_dir(ctx, name)
+    recipe = recipe_file(d)
+    before = recipe.read_text()
+    if body.expected_sha and body.expected_sha != _sha(before):
+        raise HTTPException(409, "recipe.yaml was changed on disk since it was loaded: reload the project")
+    scripts = {project_path(d, rel, "scripts"): _norm_script(c) for rel, c in body.scripts.items()}
+    after = render_recipe(recipe, body.recipe)
+
+    diffs = [_diff("recipe.yaml", before, after)]
+    for path, content in scripts.items():
+        old = path.read_text(errors="replace") if path.is_file() else ""
+        diffs.append(_diff(str(path.relative_to(d)), old, content))
+    changed = any(x["changed"] for x in diffs)
+
+    if dry_run:
+        error = None
+        with _staged_scripts(scripts, only_missing=True):  # new scripts must exist to validate
+            try:
+                validate_text(recipe, after)
+            except PackagingError as exc:
+                error = str(exc)
+        return {"valid": error is None, "error": error, "changed": changed, "diffs": diffs}
+
+    _busy(ctx, name)
+    if changed:
+        changed_scripts = {p: c for p, c in scripts.items() if not p.is_file() or p.read_text(errors="replace") != c}
+        with _staged_scripts(changed_scripts, only_missing=False):
+            write_text_validated(recipe, after)
+        log.info("saved %s (%d script(s))", recipe, len(changed_scripts))
+    return get_project(name, ctx)
+
+
+@router.post("/projects/{name}/upload")
+def upload_file(name: str, kind: str, file: UploadFile = File(...), overwrite: bool = False,
+                ctx: WebContext = Depends(get_ctx)):
+    """Store an uploaded file in the project: kind = file | script | icon | source."""
+    d = project_dir(ctx, name)
+    if kind not in UPLOAD_KINDS:
+        raise HTTPException(400, f"unknown upload kind: {kind}")
+    folder, suffixes = UPLOAD_KINDS[kind]
+    filename = Path(file.filename or "").name
+    if not filename or filename.startswith("."):
+        raise HTTPException(400, f"invalid file name: {file.filename!r}")
+    if suffixes and Path(filename).suffix.lower() not in suffixes:
+        raise HTTPException(400, f"{kind} must be one of {', '.join(sorted(suffixes))}")
+    target = project_path(d, f"{folder}/{filename}", folder)
+    existed = target.exists()
+    if existed and not overwrite:
+        raise HTTPException(409, f"{folder}/{filename} already exists")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".upload-", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            shutil.copyfileobj(file.file, fh, 1024 * 1024)
+        os.chmod(tmp, 0o755 if kind == "script" else 0o644)
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return {"rel": f"{folder}/{filename}", "path": str(target), "size": target.stat().st_size, "replaced": existed}
+
+
+@router.get("/projects/{name}/file")
+def read_text_file(name: str, rel: str, ctx: WebContext = Depends(get_ctx)):
+    """Text content of a file inside the project (script editor)."""
+    path = project_path(project_dir(ctx, name), rel)
+    if not path.is_file():
+        raise HTTPException(404, f"not found: {rel}")
+    if path.stat().st_size > MAX_TEXT:
+        raise HTTPException(413, "file too large to edit here")
+    return {"rel": rel, "path": str(path), "content": path.read_text(errors="replace")}
+
+
+@router.get("/projects/{name}/raw")
+def read_image(name: str, rel: str, ctx: WebContext = Depends(get_ctx)):
+    """An image inside the project (icon preview before saving)."""
+    path = project_path(project_dir(ctx, name), rel)
+    media = ICON_TYPES.get(path.suffix.lower())
+    if media is None or not path.is_file():
+        raise HTTPException(404, f"not an image: {rel}")
+    return FileResponse(path, media_type=media, headers={"Cache-Control": "no-cache"})

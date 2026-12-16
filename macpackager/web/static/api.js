@@ -42,8 +42,30 @@ const api = (() => {
     return es;
   }
 
+  // Upload one file with progress (fetch has no upload progress). Resolves with the JSON body.
+  function upload(url, file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.setRequestHeader("X-Macpackager", "1");
+      xhr.responseType = "text";
+      if (onProgress) xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded, e.total);
+      xhr.onload = () => {
+        let data = null;
+        try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { data = { detail: xhr.responseText }; }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+        else reject(new ApiError(xhr.status, data));
+      };
+      xhr.onerror = () => reject(new ApiError(0, { detail: "upload failed (network error)" }));
+      const form = new FormData();
+      form.append("file", file, file.name);
+      xhr.send(form);
+    });
+  }
+
   return {
     ApiError,
+    upload,
     get: (url) => request("GET", url),
     post: (url, body) => request("POST", url, body),
     put: (url, body) => request("PUT", url, body),
