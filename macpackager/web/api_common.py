@@ -19,6 +19,11 @@ from .app import WebContext
 
 router = APIRouter(prefix="/api")
 
+# Bump when the API changes in a way the frontend depends on. The page compares it with
+# its own EXPECTED_API_VERSION: static files are re-read on every request, Python code
+# only on restart, so after an update the page can be newer than the running server.
+API_VERSION = 4
+
 PLATFORMS = [
     {"id": "macos", "label": "macOS", "enabled": True},
     {"id": "windows", "label": "Windows", "enabled": False, "note": "coming later"},
@@ -36,7 +41,8 @@ def get_ctx(request: Request) -> WebContext:
 
 @router.get("/info")
 def info(ctx: WebContext = Depends(get_ctx)):
-    return {"version": __version__, "platforms": PLATFORMS, "projects_dir": str(ctx.projects_dir)}
+    return {"version": __version__, "api_version": API_VERSION, "platforms": PLATFORMS,
+            "projects_dir": str(ctx.projects_dir)}
 
 
 # -- auth ------------------------------------------------------------------------

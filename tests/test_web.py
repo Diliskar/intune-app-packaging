@@ -1,5 +1,6 @@
 """Web UI backend (M1): security, auth flow, jobs + SSE, settings, file browser."""
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -123,6 +124,9 @@ class WebTest(WebBase):
         info = self.client.get("/api/info").json()
         self.assertEqual([p["id"] for p in info["platforms"]], ["macos", "windows"])
         self.assertFalse(info["platforms"][1]["enabled"])
+        expected = re.search(r"EXPECTED_API_VERSION = (\d+);",
+                             (Path(__file__).resolve().parents[1] / "macpackager/web/static/app.js").read_text())
+        self.assertEqual(info["api_version"], int(expected.group(1)), "bump both together")
 
     # -- auth -------------------------------------------------------------------------
     def test_signin_flow_emits_device_code(self):

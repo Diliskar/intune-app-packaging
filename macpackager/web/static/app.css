@@ -270,3 +270,5 @@ input.invalid { border-color: var(--err); }
 @media (max-width: 900px) { .wizard-details { grid-template-columns: minmax(0, 1fr); } }
 .settings { width: min(560px, 100%); }
 .settings-body { padding: 14px; max-width: none; }
+
+.outdated-banner { background: color-mix(in srgb, var(--warn) 18%, var(--surface)); border-bottom: 1px solid var(--warn); padding: 10px 16px; }

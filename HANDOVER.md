@@ -181,6 +181,10 @@ and the Chrome pkg (0.5 s) in a scratch projects dir; not yet clicked through in
 states, docs, and a tenant run-through of a project created entirely in the wizard.
 
 Notes for the web layer:
+- Static files are re-read on every request, Python only on restart. When an update adds
+  or changes endpoints, bump `API_VERSION` (api_common.py) and `EXPECTED_API_VERSION`
+  (app.js) together: an outdated server then shows a "restart" banner. Tell the user
+  to restart `macpackager ui` after backend changes.
 - API requests must never trigger an interactive sign-in: use `ctx.auth.graph()` (silent,
   401 `not_signed_in`). Jobs use `graph(interactive=True)`; a device code then shows up as
   a `device_code` event in that job's stream.

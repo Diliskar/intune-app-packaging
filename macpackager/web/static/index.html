@@ -42,6 +42,11 @@
   </div>
 </header>
 
+<div class="outdated-banner" x-show="outdated">
+  <strong>The macpackager server is older than this page.</strong>
+  Restart it (Ctrl+C in its terminal, then <code>uv run macpackager ui</code>) and open the new link.
+</div>
+
 <!-- device code: shown for whichever job needs an interactive sign-in -->
 <div class="devicecode-banner" x-data x-show="$store.console.deviceCode" x-transition>
   <div>

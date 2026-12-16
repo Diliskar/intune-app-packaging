@@ -34,6 +34,9 @@ const fmt = {
   pct(done, total) { return total ? Math.min(100, Math.round((100 * done) / total)) : 0; },
 };
 
+// Must match API_VERSION in web/api_common.py (see there).
+const EXPECTED_API_VERSION = 4;
+
 // Tiny event bus so platform modules can react to finished jobs / sign-in changes.
 const bus = new EventTarget();
 const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail }));
@@ -254,10 +257,12 @@ document.addEventListener("alpine:init", () => {
 function appShell() {
   return {
     info: null,
+    outdated: false,
     platform: "macos",
     async init() {
       try {
         this.info = await api.get("/api/info");
+        this.outdated = this.info.api_version !== EXPECTED_API_VERSION;
       } catch (e) {
         Alpine.store("toast").error(e.message);
       }
