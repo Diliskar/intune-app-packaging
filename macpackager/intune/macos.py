@@ -1,0 +1,114 @@
+"""Publish a built pkg to Intune as a "macOS app (PKG)" (Graph type macOSPkgApp).
+
+Create:  POST mobileApps → upload content (content.py) → assign
+Update:  upload content → PATCH metadata + detection info → assign
+         (content first: a metadata PATCH right before contentVersions triggers 412s)
+"""
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+from typing import Optional, Tuple
+
+from ..builder import BuildResult
+from ..events import ProgressLike, as_reporter
+from ..project import ICON_TYPES, IntuneSettings
+from .content import APPS, assign, upload_content
+from .graph import GraphClient
+
+CAST = "microsoft.graph.macOSPkgApp"
+
+
+def _b64file(path: Path) -> str:
+    return base64.b64encode(path.read_bytes()).decode()
+
+
+def _min_os(version: str) -> dict:
+    parts = version.split(".")
+    major = parts[0]
+    minor = parts[1] if len(parts) > 1 else "0"
+    key = f"v{major}_{minor}"
+    return {"@odata.type": "#microsoft.graph.macOSMinimumOperatingSystem", key: True}
+
+
+def metadata_body(settings: IntuneSettings, icon: Optional[Path] = None) -> dict:
+    """App properties that can change without uploading new content."""
+    body = {
+        "@odata.type": f"#{CAST}",
+        "displayName": settings.display_name,
+        "description": settings.description,
+        "publisher": settings.publisher,
+        "developer": settings.developer,
+        "owner": settings.owner,
+        "notes": settings.notes,
+        "informationUrl": settings.information_url or None,
+        "privacyInformationUrl": settings.privacy_url or None,
+        "ignoreVersionDetection": settings.ignore_version_detection,
+        "minimumSupportedOperatingSystem": _min_os(settings.minimum_os),
+    }
+    for field, script in (("preInstallScript", settings.pre_install_script),
+                          ("postInstallScript", settings.post_install_script)):
+        if script:
+            body[field] = {"@odata.type": "#microsoft.graph.macOSAppScript", "scriptContent": _b64file(script)}
+    icon = settings.icon or icon
+    if icon and Path(icon).is_file():
+        body["largeIcon"] = {"@odata.type": "#microsoft.graph.mimeContent",
+                             "type": ICON_TYPES.get(Path(icon).suffix.lower(), "image/png"),
+                             "value": _b64file(Path(icon))}
+    return body
+
+
+def detection_body(build: BuildResult) -> dict:
+    """Properties tied to the uploaded package."""
+    if build.bundles:
+        included = [{"@odata.type": "#microsoft.graph.macOSIncludedApp",
+                     "bundleId": b.bundle_id, "bundleVersion": b.version} for b in build.bundles]
+        primary_id, primary_ver = build.bundles[0].bundle_id, build.bundles[0].version
+    else:
+        # No .app in the payload (e.g. config-only pkg): fall back to the package
+        # identifier. Validate detection behaviour for this case in the test tenant.
+        primary_id, primary_ver = build.pkg_identifier, build.version
+        included = [{"@odata.type": "#microsoft.graph.macOSIncludedApp",
+                     "bundleId": primary_id, "bundleVersion": primary_ver}]
+    return {
+        "fileName": build.pkg_path.name,
+        "primaryBundleId": primary_id,
+        "primaryBundleVersion": primary_ver,
+        "includedApps": included,
+    }
+
+
+def app_body(settings: IntuneSettings, build: BuildResult) -> dict:
+    return {**metadata_body(settings, build.icon_png), **detection_body(build)}
+
+
+def publish(graph: GraphClient, settings: IntuneSettings, build: BuildResult,
+            progress: ProgressLike = None) -> Tuple[str, str]:
+    """Create the app, or upload a new package to settings.app_id. Returns (app_id, content_version)."""
+    reporter = as_reporter(progress)
+    if settings.app_id:
+        app_id = settings.app_id
+        reporter.log(f"uploading new package to existing app {app_id}")
+        # Content first: a metadata PATCH right before contentVersions triggers 412s.
+        cv_id = upload_content(graph, app_id, build.pkg_path, CAST, reporter)
+        graph.patch(f"{APPS}/{app_id}", app_body(settings, build))
+        reporter.log("metadata and detection info updated")
+    else:
+        app = graph.post(APPS, app_body(settings, build))
+        app_id = app["id"]
+        reporter.log(f"created app {app_id} ({settings.display_name})")
+        cv_id = upload_content(graph, app_id, build.pkg_path, CAST, reporter)
+    assign(graph, app_id, settings.assignments, reporter)
+    return app_id, cv_id
+
+
+def update_metadata(graph: GraphClient, settings: IntuneSettings, progress: ProgressLike = None) -> None:
+    """Update metadata, Intune scripts and assignments of settings.app_id without new content."""
+    reporter = as_reporter(progress)
+    graph.patch(f"{APPS}/{settings.app_id}", metadata_body(settings))
+    reporter.log(f"metadata updated on {settings.app_id}")
+    assign(graph, settings.app_id, settings.assignments, reporter)
+
+
+def list_pkg_apps(graph: GraphClient) -> list:
+    return graph.get_all(f"{APPS}?$filter=isof('{CAST}')")

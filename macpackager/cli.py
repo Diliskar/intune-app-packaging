@@ -6,6 +6,7 @@
   macpackager publish <project> [-o dist]    build + upload + assign in Intune
   macpackager upload <project> <pkg>         upload an already built pkg
   macpackager apps                           list macOS PKG apps in Intune
+  macpackager groups <search>                find Entra ID groups for assignments
   macpackager config show|signing            global settings (default signing)
 """
 from __future__ import annotations
@@ -18,10 +19,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import __version__
-from .builder import BuildResult, build
-from .config import CONFIG_PATH, installer_identities, load_config, resolve_signing_identity, save_config
-from .progress import BarAwareHandler, echo
+from . import __version__, workflow
+from .builder import BuildResult
+from .config import CONFIG_PATH, installer_identities, load_config, save_config
+from .events import CliReporter
+from .progress import BarAwareHandler
 from .project import load_project
 from .sources import open_source
 from .util import PackagingError, log
@@ -121,46 +123,25 @@ def _print_build(result: BuildResult) -> None:
 
 def cmd_build(args) -> BuildResult:
     project = load_project(Path(args.project))
-    out = Path(args.output) if args.output else project.base_dir / "dist"
-    identity = resolve_signing_identity(load_config(), project.signing_enabled,
-                                        project.signing_identity, args.sign)
-    result = build(project, out, keep_workdir=args.keep_workdir, sign_identity=identity)
+    result = workflow.build_project(project, CliReporter(), sign=args.sign,
+                                    out_dir=Path(args.output) if args.output else None,
+                                    keep_workdir=args.keep_workdir)
     _print_build(result)
     return result
 
 
 def cmd_publish(args) -> None:
-    from .intune.upload import publish, update_metadata
-    from .state import load_state, package_fingerprint, save_state
-
     project = load_project(Path(args.project))
-    if not project.intune:
-        raise PackagingError("recipe has no 'intune' section")
-    identity = resolve_signing_identity(load_config(), project.signing_enabled,
-                                        project.signing_identity, args.sign)
-    fingerprint = package_fingerprint(project, identity)
-    state = load_state(project)
-    graph = _graph()
-    graph.token_provider()  # sign in before the (possibly long) build
-    progress = lambda m: echo(f"  {m}")  # noqa: E731
-
-    unchanged = (project.intune.app_id and state.get("app_id") == project.intune.app_id
-                 and state.get("fingerprint") == fingerprint)
-    if unchanged and not args.force_upload:
-        print(f"package unchanged since last upload (version {state.get('version')}): "
-              "updating metadata and assignments only (--force-upload to re-upload)")
-        update_metadata(graph, project.intune, progress)
-        save_state(project, metadata_updated=True)
-        print(f"published:  {project.intune.app_id}")
-        return
-
-    result = cmd_build(args)
-    app_id, cv_id = publish(graph, project.intune, result, progress)
-    save_state(project, app_id=app_id, fingerprint=fingerprint, version=result.version,
-               content_version=cv_id, pkg=result.pkg_path.name)
-    print(f"published:  {app_id} (content version {cv_id})")
-    if not project.intune.app_id:
-        print("tip: add 'appId: %s' under intune: in the recipe to update this app next time" % app_id)
+    res = workflow.publish_project(
+        project, _graph(), CliReporter(), sign=args.sign, force_upload=args.force_upload,
+        out_dir=Path(args.output) if args.output else None, keep_workdir=args.keep_workdir,
+        on_build=_print_build)
+    if res.uploaded:
+        print(f"published:  {res.app_id} (content version {res.content_version})")
+    else:
+        print(f"published:  {res.app_id} (metadata only; --force-upload to re-upload)")
+    if res.created and not res.app_id_saved:
+        print(f"tip: add 'appId: {res.app_id}' under intune: in the recipe to update this app next time")
 
 
 def cmd_upload(args) -> None:
@@ -173,19 +154,28 @@ def cmd_upload(args) -> None:
         apps = [b for b in src.bundles if b.is_top_level_app]
         result = BuildResult(pkg, project.version or (apps[0].version if apps else src.pkg_version or "1.0"),
                              apps, src.pkg_identifier or project.identifier)
-    from .intune.upload import publish
-    app_id, cv_id = publish(_graph(), project.intune, result, progress=lambda m: echo(f"  {m}"))
+    from .intune.macos import publish
+    app_id, cv_id = publish(_graph(), project.intune, result, CliReporter())
     print(f"published:  {app_id} (content version {cv_id})")
 
 
 def cmd_apps(args) -> None:
-    from .intune.upload import list_pkg_apps
+    from .intune.macos import list_pkg_apps
     apps = list_pkg_apps(_graph())
     for a in sorted(apps, key=lambda a: a.get("displayName", "").lower()):
         print(f"{a['id']}  {a.get('displayName', ''):<30} {a.get('primaryBundleVersion', ''):<12} "
               f"{a.get('primaryBundleId', '')}")
     if not apps:
         print("no macOS PKG apps found")
+
+
+def cmd_groups(args) -> None:
+    from .intune.content import search_groups
+    groups = search_groups(_graph(), args.query)
+    for g in groups:
+        print(f"{g['id']}  {g['displayName']}")
+    if not groups:
+        print("no matching groups")
 
 
 def cmd_config_show(args) -> None:
@@ -254,6 +244,10 @@ def main(argv=None) -> int:
 
     s = sub.add_parser("apps", help="list macOS PKG apps in Intune")
     s.set_defaults(func=cmd_apps)
+
+    s = sub.add_parser("groups", help="search Entra ID groups by display name")
+    s.add_argument("query")
+    s.set_defaults(func=cmd_groups)
 
     s = sub.add_parser("config", help="global settings")
     csub = s.add_subparsers(dest="config_command", required=True)

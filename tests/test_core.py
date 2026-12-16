@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from macpackager.builder import build  # noqa: E402
 from macpackager.intune.encrypt import decrypt_file, encrypt_file  # noqa: E402
-from macpackager.intune.upload import app_body  # noqa: E402
+from macpackager.intune.macos import app_body  # noqa: E402
 from macpackager.project import load_project  # noqa: E402
 from macpackager.sources import open_source  # noqa: E402
 

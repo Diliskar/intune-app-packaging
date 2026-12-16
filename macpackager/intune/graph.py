@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from typing import Callable, Optional
+from typing import Callable, Dict, Optional
 
 import requests
 
@@ -28,12 +28,13 @@ class GraphClient:
         self.base = base
         self.session = requests.Session()
 
-    def request(self, method: str, path: str, json: Optional[dict] = None, retries: int = 5) -> Optional[dict]:
+    def request(self, method: str, path: str, json: Optional[dict] = None, retries: int = 5,
+                headers: Optional[Dict[str, str]] = None) -> Optional[dict]:
         url = path if path.startswith("https://") else f"{self.base}{path}"
         for attempt in range(retries):
             resp = self.session.request(
                 method, url, json=json, timeout=120,
-                headers={"Authorization": f"Bearer {self.token_provider()}"},
+                headers={"Authorization": f"Bearer {self.token_provider()}", **(headers or {})},
             )
             if resp.status_code in (429, 502, 503, 504) and attempt < retries - 1:
                 wait = int(resp.headers.get("Retry-After", 2 ** (attempt + 1)))
@@ -45,8 +46,8 @@ class GraphClient:
             return resp.json() if resp.content else None
         raise PackagingError("unreachable")
 
-    def get(self, path: str) -> dict:
-        return self.request("GET", path)
+    def get(self, path: str, headers: Optional[Dict[str, str]] = None) -> dict:
+        return self.request("GET", path, headers=headers)
 
     def get_all(self, path: str) -> list:
         items, url = [], path

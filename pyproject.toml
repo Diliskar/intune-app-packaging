@@ -13,6 +13,7 @@ dependencies = [
     "requests>=2.31",
     "urllib3<2; python_version < \"3.10\"",  # system python 3.9 is built with LibreSSL
     "PyYAML>=6",
+    "ruamel.yaml>=0.18",  # comment-preserving recipe writes (appId write-back, web UI)
 ]
 
 [project.scripts]

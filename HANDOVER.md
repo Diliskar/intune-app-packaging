@@ -33,7 +33,7 @@ Not yet verified:
   logic is tested, the actual `productbuild --sign` call is not.
 - `available` and `uninstall` assignment intents.
 
-**Next: phase 1b, the local web UI.** See "Next session" below.
+**Phase 1b (web UI) is in progress.** M0 (engine prerequisites) is done; next is M1 (backend skeleton). Plan, decisions and milestones: `PLAN.md` section 5.
 
 ## Environment
 
@@ -56,7 +56,7 @@ Not yet verified:
 
 ```sh
 source .venv/bin/activate
-python -m unittest discover -s tests      # 18 tests, ~5 s, builds real pkgs
+python -m unittest discover -s tests      # 36 tests, ~6 s, builds real pkgs
 ```
 
 ## Code map
@@ -72,9 +72,13 @@ python -m unittest discover -s tests      # 18 tests, ~5 s, builds real pkgs
 | `macpackager/intune/auth.py` | MSAL device code / client credentials |
 | `macpackager/intune/graph.py` | Graph client (beta), retries on 429/5xx |
 | `macpackager/intune/encrypt.py` | Intune encryption, ProfileVersion1 |
-| `macpackager/intune/upload.py` | `publish()`, `update_metadata()`, `upload_content()`, assignments, `list_pkg_apps()` |
-| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `config` |
-| `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph) |
+| `macpackager/events.py` | `Reporter`: log lines, byte progress tasks, stages. `CliReporter` (terminal bars), `EventReporter` (structured events for SSE) |
+| `macpackager/workflow.py` | `build_project()`, `publish_project()`: fingerprint check → build → publish → state → appId write-back. Used by CLI and web |
+| `macpackager/recipe_io.py` | Writes `recipe.yaml` with ruamel round-trip (comments kept), validates before replacing; `save_recipe`, `render_recipe`, `set_app_id` |
+| `macpackager/intune/content.py` | Platform-neutral: content version + encrypt + blob upload + commit, `assign`, `search_groups`, `group_names`, `portal_url` |
+| `macpackager/intune/macos.py` | `macOSPkgApp`: metadata/detection bodies, `publish()`, `update_metadata()`, `list_pkg_apps()` |
+| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `groups`, `config` |
+| `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph, workflow, groups), `test_recipe_io`, `test_events` (reporter, auth) |
 
 **The engine is UI-agnostic on purpose.** All logic lives in the modules above. The
 CLI is a thin layer, and the web UI should be one too: call `load_project`, `build`,
@@ -105,24 +109,19 @@ logic in the API layer.
 
 ## Next session: web UI (phase 1b)
 
-Design: `PLAN.md` section 5 (a wizard: Source → Payload → Scripts → Intune → Assign →
-Review; a project list; a live log). Planned stack: FastAPI backend wrapping the engine,
-progress streamed via SSE.
+Decisions are settled and recorded in `PLAN.md` section 5 (Alpine.js without a build step,
+FastAPI, localhost only, project list + wizard, path picker + upload, macOS | Windows tabs).
 
-Decisions to settle with the user first:
-1. Frontend: plain HTML/JS (no build step) or React.
-2. Hosting: localhost only, or prepared to run as a shared internal service
-   (which affects auth and where projects are stored).
-3. Scope of the first UI version: the new-package wizard only, or also the project list
-   and update/publish of existing projects.
+**M0 done (engine prerequisites):** `events.Reporter` replaces direct progress bars;
+`TokenProvider(on_device_code=...)` plus `status()`/`sign_out()`; `recipe_io` writes recipes
+with comments kept and validates first; `appId` is written back after the first publish;
+group search (`content.search_groups`, `macpackager groups`); `upload.py` split into
+`intune/content.py` (shared with Windows later) and `intune/macos.py`; publish logic moved
+from the CLI into `workflow.publish_project`.
 
-Likely needed in the engine for the UI:
-- Turn the `progress` callback plus the progress bars into structured events
-  (stage, bytes done/total, message) that both the CLI and SSE can consume.
-- Save the `appId` back into `recipe.yaml` after the first publish (currently the CLI
-  only prints a tip). Preserving comments needs care; consider `ruamel.yaml` or keeping
-  the app id in the state file.
-- Group search via Graph for the assignment step (`Group.Read.All` is already requested).
+**Next: M1**, the backend skeleton: `macpackager ui`, Host check + per-launch token,
+job runner (one job at a time) with SSE replay, auth/settings/fs endpoints. Pin FastAPI,
+uvicorn and python-multipart to versions that still support Python 3.9.
 
 ## Later (phase 2+)
 

@@ -66,6 +66,7 @@ class Project:
     signing_enabled: Optional[bool] = None
     signing_identity: Optional[str] = None  # overrides the global identity
     intune: Optional[IntuneSettings] = None
+    recipe: Optional[Path] = None  # the recipe file this project was loaded from
 
     @property
     def has_customisations(self) -> bool:
@@ -132,6 +133,7 @@ def load_project(recipe: Path) -> Project:
         postinstall=_path(base, scripts.get("postinstall")),
         signing_enabled=_optional_bool((data.get("signing") or {}).get("enabled"), "signing.enabled"),
         signing_identity=(data.get("signing") or {}).get("identity"),
+        recipe=recipe,
     )
     for script in (project.preinstall, project.postinstall):
         if script and not script.is_file():

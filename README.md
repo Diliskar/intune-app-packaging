@@ -39,10 +39,12 @@ macpackager init ~/Downloads/Firefox\ 134.0.dmg projects/firefox --prefix com.co
 macpackager build projects/firefox                      # -> projects/firefox/dist/Firefox-134.0.pkg
 macpackager publish projects/firefox                    # build + upload + assign
 macpackager apps                                        # list macOS PKG apps in the tenant
+macpackager groups "Mac"                                # find group ids/names for assignments
 ```
 
-After the first `publish`, put the printed `appId` into the recipe. The next `publish`
-then updates the same app instead of creating a duplicate:
+After the first `publish`, the new `appId` is written into the recipe automatically
+(comments and formatting are kept). The next `publish` then updates the same app instead
+of creating a duplicate:
 
 - **The package inputs changed** (new installer, added files, pkg scripts, identifier or
   signing): it rebuilds, uploads a new content version, then updates metadata,

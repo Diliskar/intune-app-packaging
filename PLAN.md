@@ -132,7 +132,59 @@ group names.
 
 ## 5. UI design (phase 1b)
 
-A wizard for new apps, a project list for existing ones. Each step maps 1:1 to a
+### Decisions (agreed 2026-12-16)
+
+| Topic | Decision |
+|---|---|
+| Frontend | Plain HTML/JS + **Alpine.js** vendored in the repo, served by FastAPI from `macpackager/web/static/`. No Node, no build step. The REST/SSE API is the contract, so a React rewrite later would only replace `static/`. |
+| Backend | **FastAPI + uvicorn** as an optional extra (`pip install -e '.[web]'`), pinned to versions that still support Python 3.9. |
+| Hosting | Localhost only (`127.0.0.1`), single user, the existing MSAL sign-in. Shared hosting is not planned yet. |
+| Scope v1 | Project list (open, edit, build, publish existing recipes) + new-package wizard + live log. The update flow stays phase 2. |
+| Source pick | Server-side path field with a file browser (no copying of big installers) **and** drag & drop upload into `projects/<name>/source/`. |
+| Windows | A **macOS \| Windows** tab bar from day one, with Windows as "coming soon". API routes and frontend modules are split per platform. |
+
+### Architecture
+
+```
+macpackager/
+  events.py          Reporter: log lines + progress (stage, done/total); CLI renders bars, web streams SSE
+  recipe_io.py       write recipe.yaml (ruamel round-trip: comments kept, validated before replace)
+  workflow.py        publish_project(): fingerprint check → build → publish → state → appId write-back
+  intune/
+    auth.py graph.py encrypt.py   shared
+    content.py       generic: content version, encrypt, blob upload, commit, assign, group search
+    macos.py         macOSPkgApp bodies, publish(), update_metadata(), list_pkg_apps()
+  web/               (M1+)
+    app.py           FastAPI, static files, Host check + per-launch token, `macpackager ui`
+    jobs.py          single worker thread (one build/publish at a time), event buffer, SSE replay
+    api_common.py    /api/auth, /api/groups, /api/jobs, /api/fs, /api/settings
+    api_macos.py     /api/macos/projects, inspect, build, publish, apps
+    static/          index.html, app.js, platform/macos.js, shared components, alpine.min.js
+```
+
+Shared UI parts (reused by Windows later): project list, Intune metadata form, assignment
+editor with group search, live log, sign-in status. Platform modules define the wizard
+steps and the recipe mapping.
+
+**Localhost security:** any website could POST to `localhost` and publish with the cached
+token. So the server only accepts the Host `127.0.0.1`/`localhost` (blocks DNS rebinding)
+and requires a random per-launch token (passed in the opened URL, then a cookie + header).
+
+### Milestones
+
+| # | Content |
+|---|---|
+| M0 | Engine: reporter/events, device-code callback + status/sign-out, recipe writer + `appId` write-back, group search, `upload.py` split into `content.py`/`macos.py`, `workflow.publish_project`. CLI output unchanged. |
+| M1 | Backend skeleton: `macpackager ui`, security middleware, job runner + SSE, auth/settings/fs endpoints. |
+| M2 | Project list + project detail (read-only) + Build/Publish with live log. |
+| M3 | Editing: all six steps as forms, save with YAML diff preview, file uploads. |
+| M4 | New-package wizard: create folder, source pick/upload, inspect, prefill. |
+| M5 | Polish: Payload tree drag & drop, group names, error states, docs, tenant run-through (incl. a real package update). |
+
+### Screens
+
+A wizard for new apps, a project list for existing ones. Editing an existing project uses
+the same six steps as free tabs. Each step maps 1:1 to a
 recipe section, so the UI is really an editor for `recipe.yaml` plus Build/Publish buttons.
 
 ```
@@ -194,7 +246,7 @@ and uploads a new content version. Still to do for phase 2:
 | Phase | Scope |
 |---|---|
 | **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
-| 1b | Local web UI (FastAPI + single-page frontend): wizard above, live progress, group search. |
+| 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. See section 5 milestones M0–M5. |
 | 2 | Update existing apps, import from Intune, version history. |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
