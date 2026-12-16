@@ -60,18 +60,36 @@ What was last uploaded is stored in `<project>/.macpackager-state.json`.
 
 See [examples/firefox/recipe.yaml](examples/firefox/recipe.yaml) for a full recipe.
 
-## Web UI (in development)
+## Web UI
 
 ```sh
-uv run macpackager ui          # starts on http://127.0.0.1:8765 and opens the browser
+uv run macpackager ui          # http://127.0.0.1:8765, opens the browser
+uv run macpackager ui --port 8800 --projects-dir ~/macpackager-projects --no-browser
 ```
 
-Projects can be created there too ("+ New package"): pick or drop an installer, check the
-detected values, then add files, scripts and assignments. The gear opens global settings
-(identifier prefix, signing).
+Projects are the same folders the CLI uses (`./projects`, or `$MACPKG_PROJECTS_DIR`,
+or `--projects-dir`), so both can be used side by side.
+
+- **Sign in** (top right) uses the same app registration and token cache as the CLI. If a
+  sign-in is needed, the device code is shown in the page.
+- **Project list:** each project shows its folder, the published version and a status:
+  green = in Intune and unchanged, orange = changed (the next Publish uploads a new
+  package), grey = not published yet, red = a problem (e.g. missing installer, invalid recipe).
+- **Project view:** source, payload, scripts, Intune settings, assignments and builds, plus
+  the live state of the app in Intune when signed in. **Build** and **Publish** run as jobs;
+  the Activity panel shows the log, the build/publish stages and upload progress.
+- **Edit:** six tabs (Source, Payload, Scripts, Intune, Assignments, Signing). Files can
+  be picked from this Mac (referenced by path) or uploaded into the project; payload
+  files can be dropped onto the Payload tab; scripts are edited in place; groups are
+  searched by name. **Review & save** shows a diff of `recipe.yaml` and the scripts before
+  anything is written; comments in the recipe are kept.
+- **+ New package:** choose or drop an installer, check the detected name, identifier,
+  version and icon, create the project, then continue in the editor.
+- **Settings** (gear): package identifier prefix and signing defaults.
 
 It only listens on localhost. The printed link contains a one-time token for this run;
-other browser tabs or sites can't use the API without it.
+other browser tabs or websites can't use the API without it. After updating macpackager,
+restart `macpackager ui`; the page shows a banner if the running server is older than it.
 
 ## Signing
 
@@ -100,4 +118,6 @@ A vendor pkg without added files or scripts is never re-signed; it keeps the ven
 - Output is always a flat distribution `.pkg` (see PLAN.md for why not DMG).
 - A vendor `.pkg` with no added files or scripts is uploaded unchanged, so its signature is kept.
 - `assign` **replaces** all assignments on the app with the ones in the recipe.
+- `available` assignments only work for users (All users or user groups), not for All devices
+  or device groups; the recipe check rejects `available` + `allDevices`.
 - Uses Microsoft Graph **beta** (`macOSPkgApp`).

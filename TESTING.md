@@ -40,7 +40,8 @@ Expected: `kind: app`, bundle id `com.knollsoft.Rectangle`, and its version.
 
 ## 4. Create the project and add a file
 ```sh
-macpackager init ~/Downloads/Rectangle*.dmg projects/rectangle --prefix com.contoso.pkg
+macpackager config prefix com.contoso.pkg     # once
+macpackager init ~/Downloads/Rectangle*.dmg projects/rectangle
 plutil -create xml1 projects/rectangle/files/com.knollsoft.Rectangle.plist
 plutil -insert SUEnableAutomaticChecks -bool NO projects/rectangle/files/com.knollsoft.Rectangle.plist
 ```
@@ -72,9 +73,9 @@ Expected: both `./Applications/Rectangle.app` and `./Library/Preferences/com.kno
 ```sh
 macpackager -v publish projects/rectangle
 ```
-Expected: created app → content version → encrypting → uploaded blocks → committing →
-content committed → assignment set → `published: <appId>`.
-Copy the printed `appId` into the recipe under `intune:`.
+Expected: created app → saved appId to recipe.yaml → content version → encrypting →
+uploaded blocks → committing → content committed → assignment set → `published: <appId>`.
+The `appId` is written into the recipe automatically.
 
 ## 7. Check in Intune
 In Intune admin center, go to Apps › macOS › *Rectangle (macpackager test)*:
@@ -106,12 +107,40 @@ description is shown.
 ```sh
 curl -L -o ~/Downloads/GoogleChrome.pkg \
   https://dl.google.com/dl/chrome/mac/universal/stable/gcem/GoogleChrome.pkg
-macpackager init ~/Downloads/GoogleChrome.pkg projects/chrome --prefix com.contoso.pkg
+macpackager init ~/Downloads/GoogleChrome.pkg projects/chrome
 # set intune: displayName/publisher/assignments as in step 4, no files
 macpackager build projects/chrome      # expect: passthrough yes, vendor signature kept
 macpackager -v publish projects/chrome
 ```
 
+## 11. Web UI
+```sh
+uv run macpackager ui
+```
+Session 2 checked all of these in the test tenant:
+- [ ] The locked page appears in a private window (no token); the token link opens the app.
+- [ ] Sign in shows the account; the device code appears in the page if needed.
+- [ ] Project list: status dots and `folder · version`; light and dark mode.
+- [ ] **Build** shows log + stages; **Publish** (metadata only) and **Force upload** (new
+      content version with encrypt/upload progress bars).
+- [ ] **Edit** with no changes: Review & save stays disabled. Change the description →
+      diff → Save → Publish → new description in Intune.
+- [ ] Scripts tab: **New** pkg postinstall → appears as a new file in the diff.
+- [ ] Assignments: group search (signed in) → Publish changes the assignments in Intune.
+- [ ] Payload: drop a file on the payload area → upload progress → row added.
+- [ ] Source: switch to another installer version (Choose… or Upload…) → Publish → the
+      app in Intune shows the new version.
+- [ ] **+ New package**: Choose… a DMG and drop a .pkg → detected values + icon → Create →
+      editor opens on Payload → Publish creates a new app, appId lands in the recipe.
+- [ ] Settings: the identifier prefix placeholder shows the prefix of existing projects.
+
+## 12. Still open in the tenant
+- [ ] A vendor pkg **with** an added file (re-wrapped; vendor signature is dropped).
+- [ ] A pkg without any `.app` (config-only): what Intune reports as installed.
+- [ ] `uninstall` intent, and `available` to All users / a user group.
+- [ ] An upload over 1 GB (upload-link renewal).
+- [ ] Signing with a real Developer ID Installer certificate.
+
 ## If something fails
-Re-run the step with `-v` and send the full output. The Graph error code and message
+Re-run the step with `-v` (CLI) or copy the Activity panel (web UI) and send the full output. The Graph error code and message
 are included in it.

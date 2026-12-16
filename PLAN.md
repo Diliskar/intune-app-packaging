@@ -172,14 +172,17 @@ and requires a random per-launch token (passed in the opened URL, then a cookie 
 
 ### Milestones
 
-| # | Content |
-|---|---|
-| M0 | Engine: reporter/events, device-code callback + status/sign-out, recipe writer + `appId` write-back, group search, `upload.py` split into `content.py`/`macos.py`, `workflow.publish_project`. CLI output unchanged. |
-| M1 | Backend skeleton: `macpackager ui`, security middleware, job runner + SSE, auth/settings/fs endpoints. |
-| M2 | Project list + project detail (read-only) + Build/Publish with live log. |
-| M3 | Editing: all six steps as forms, save with YAML diff preview, file uploads. |
-| M4 | New-package wizard: create folder, source pick/upload, inspect, prefill. |
-| M5 | Polish: Payload tree drag & drop, group names, error states, docs, tenant run-through (incl. a real package update). |
+| # | Content | Status |
+|---|---|---|
+| M0 | Engine: reporter/events, device-code callback + status/sign-out, recipe writer + `appId` write-back, group search, `upload.py` split into `content.py`/`macos.py`, `workflow.publish_project`. CLI output unchanged. | ✅ |
+| M1 | Backend skeleton: `macpackager ui`, security middleware, job runner + SSE, auth/settings/fs endpoints. | ✅ |
+| M2 | Project list + project detail (read-only) + Build/Publish with live log. | ✅ |
+| M3 | Editing: all six steps as forms, save with YAML diff preview, file uploads. | ✅ |
+| M4 | New-package wizard: create folder, source pick/upload, inspect, prefill; settings dialog. | ✅ |
+| M5 | Polish: Payload tree, live group verification before publishing, error states, docs. | open |
+
+All of M0–M4 were confirmed in the test tenant, including a real package update with a
+new installer version (see HANDOVER.md).
 
 ### Screens
 
@@ -246,7 +249,7 @@ and uploads a new content version. Still to do for phase 2:
 | Phase | Scope |
 |---|---|
 | **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
-| 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. See section 5 milestones M0–M5. |
+| 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M4 done, M5 open (section 5). |
 | 2 | Update existing apps, import from Intune, version history. |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
@@ -261,6 +264,8 @@ device install (Rectangle); metadata-only update to an existing app; vendor pkg 
 - [ ] Detection for a pkg **without** an `.app` (config-only). The PoC falls back to
       the pkg identifier as `bundleId`, so confirm what Intune reports.
 - [ ] Which intents (`available`, `uninstall`) the tenant accepts for `macOSPkgApp`.
+      Found: `available` is rejected for All devices ("Available Intent does not support the
+      AllDevices VirtualGroup"); available apps go to users.
 - [ ] Re-wrapped vendor pkgs with complex `Distribution` logic, such as Office or
       Adobe. Those may need passthrough plus an Intune post-script instead.
 - [ ] `minimumSupportedOperatingSystem` keys accepted on beta (`v13_0`, `v14_0`, `v15_0`, …).

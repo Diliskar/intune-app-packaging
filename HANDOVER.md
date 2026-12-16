@@ -1,7 +1,10 @@
 # Handover — macpackager
 
-Status at the end of session 1 (2026-12-16). Read this first, then `PLAN.md`
-(design and roadmap) and `README.md` (usage).
+Status at the end of session 2 (2026-12-16). Read this first, then `PLAN.md`
+(design and roadmap, web UI in section 5) and `README.md` (usage).
+
+Session 1 built the engine and CLI (phase 1a). Session 2 built the local web UI
+(phase 1b, milestones M0–M4) on the branch `feature/web-ui`; M5 (polish) is next.
 
 ## What this is
 
@@ -43,7 +46,8 @@ Not yet verified:
   logic is tested, the actual `productbuild --sign` call is not.
 - `available` and `uninstall` assignment intents.
 
-**Phase 1b (web UI) is in progress.** M0 (engine), M1 (backend skeleton), M2 (project list, project view, Build/Publish with live log), M3 (editing) and M4 (new-package wizard) are done; next is M5 (polish). Plan, decisions and milestones: `PLAN.md` section 5.
+**Phase 1b (web UI): M0–M4 done and confirmed in the browser against the test tenant; M5
+(polish) is open.** Plan, decisions and milestones: `PLAN.md` section 5.
 
 ## Environment
 
@@ -123,90 +127,88 @@ logic in the API layer.
   keep the format valid.
 - **File `mode` must be a quoted string** (`"0644"`), because unquoted YAML octal is ambiguous.
 - **Icons:** PNG or JPG; the MIME type is set from the file extension.
+- **Persist the appId the moment the app exists.** Creating the app, uploading and
+  assigning are separate Graph calls; if a later one fails, the recipe must still know
+  the app (`macos.publish(on_created=..., on_uploaded=...)`), or the next publish makes
+  a duplicate.
+- **`available` can't target allDevices** (Intune: "Available Intent does not support the
+  AllDevices VirtualGroup"); available apps go to users. Device groups fail the same way.
 - **Progress output:** while a bar is active, all output must go through
   `progress.echo()`. The UI will need the same events, for example streamed as
   server-sent events.
 
-## Next session: web UI (phase 1b)
+## Start of the next session
 
-Decisions are settled and recorded in `PLAN.md` section 5 (Alpine.js without a build step,
-FastAPI, localhost only, project list + wizard, path picker + upload, macOS | Windows tabs).
+1. `git checkout feature/web-ui`: all of session 2 is there. **Not pushed, no PR yet**
+   (`git log --oneline main..feature/web-ui`); ask the user whether to push and open a PR.
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (76 tests, ~9 s).
+3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
+   server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
+   (`web/api_common.py`) and `EXPECTED_API_VERSION` (`web/static/app.js`) together when
+   endpoints change, so an outdated server shows a restart banner.
+4. No browser automation is available to Claude here: frontend changes are checked with
+   the jsc tests (`tests/test_web_js.py`) and then by the user in the browser.
 
-**M0 done (engine prerequisites):** `events.Reporter` replaces direct progress bars;
-`TokenProvider(on_device_code=...)` plus `status()`/`sign_out()`; `recipe_io` writes recipes
-with comments kept and validates first; `appId` is written back after the first publish;
-group search (`content.search_groups`, `macpackager groups`); `upload.py` split into
-`intune/content.py` (shared with Windows later) and `intune/macos.py`; publish logic moved
-from the CLI into `workflow.publish_project`.
+## Web UI: what exists (phase 1b, M0–M4)
 
-**M1 done (backend skeleton):** `macpackager ui [--port] [--projects-dir] [--no-browser]`;
-security middleware; job runner with SSE replay (`Last-Event-ID`); auth/groups/settings/fs
-endpoints; placeholder page with the macOS | Windows tabs, sign-in (device code shown in
-the page) and a jobs/log panel. Not yet tried against the tenant from the browser.
+Decisions (PLAN.md section 5): Alpine.js 3.14.9 vendored (no Node, no build step),
+FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholder).
 
-**M2 done:** project list (status new/published/changed/error from the fingerprint, cached
-by size+mtime via `state.package_fingerprint_cached`), read-only project view with the six
-wizard sections, script viewer, recipe YAML, live Intune state + group names when signed in,
-Build/Publish (signing override, force upload, confirm dialog mentioning that assignments
-are replaced), job console with stages, progress bars (rate/ETA), device-code banner, and
-resume of a running job after reload. Checked: API against the real projects, JS +
-Alpine expression syntax via JavaScriptCore (`jsc`); confirmed by the user in the browser
-(light/dark, build, publish, force upload).
+- **Engine prerequisites (M0):** `events.Reporter` (log, progress, stages) used by CLI and
+  web; `workflow.build_project` / `publish_project` hold the publish logic for both;
+  `recipe_io` writes recipes with comments kept and validates before replacing;
+  device-code callback + `status()`/`sign_out()`; group search; `intune/content.py`
+  (platform-neutral upload/assign, reusable for Win32) and `intune/macos.py`.
+- **Backend (M1):** `macpackager ui`; security = Host allow-list + per-launch token →
+  HttpOnly SameSite=Strict cookie + `X-Macpackager` header/Origin check on writes; one
+  worker thread for jobs, SSE with replay (`Last-Event-ID`); API calls only use silent
+  tokens (401 `not_signed_in`), device-code sign-in only inside jobs (`device_code` event).
+- **Project list + view + Build/Publish (M2):** status new/published/changed/problem from
+  the package fingerprint (cached by size+mtime), six read-only sections, live Intune
+  state, job console with stages, progress bars and device-code banner.
+- **Editing (M3):** six tabs; file picker (home + /Volumes) or uploads; payload drag &
+  drop; script editor; group search; "Review & save" shows diffs + validation; scripts
+  and recipe are saved together (rolled back on error); `expected_sha` protects hand edits.
+  `platform/macos-recipe.js` converts draft ↔ recipe so unchanged edits are byte-identical.
+- **New-package wizard (M4):** choose/drop an installer → inspect job → suggested name,
+  folder, identifier (prefix setting, else derived from existing projects) → project
+  created from the commented template → continues in edit mode. Settings dialog (gear).
+- **Publish robustness (after M4):** the appId and upload state are saved as soon as the
+  app is created / the package is committed, so a failing later step (e.g. `/assign`)
+  can't cause a duplicate app; `available` + `allDevices` is rejected by recipe validation.
 
-**M3 done (editing):** Edit turns the project view into six tabs (Source, Payload,
-Scripts, Intune, Assignments, Signing). Source/icon/payload by path (server-side file
-picker, home + /Volumes) or upload (XHR with progress; 409 → "replace?"); payload drag &
-drop; script editor (new from template / upload / edit, scripts/ folder only); group search
-combobox (signed in) or free text; signing per project. "Review & save" shows unified diffs
-of recipe.yaml and scripts plus validation; Save writes scripts + recipe together.
-Checked: tests (incl. byte-identical round trip of the real recipes through the JS
-conversion) and by the user in the browser against the test tenant (see Status).
-
-Alpine pitfalls hit in M3 (keep in mind for M4+):
+Alpine pitfalls hit in this session (keep in mind):
 - `Alpine.raw()` in computed state hides reads, so it never updates (test guards it).
 - Boolean attributes are only removed for false/null/undefined: `x || list.length` (0) or
   `a || b` ("") keeps `disabled`/`open` set (test guards `:disabled`, `:open`, ...).
 - Push an object into a reactive array, then mutate `arr[arr.length - 1]` (the reactive
   copy), never the plain object you pushed; remove items by id. Not covered by a test.
 
-**M4 done (new-package wizard):** "+ New package" → choose an installer (path picker) or
-drop/upload a .dmg/.pkg (into `<projects>/.incoming/<id>/`, cleaned after 24 h) → inspect job
-(`scaffold.inspect_installer`: mounts/expands, extracts the icon) → details form (name,
-folder, identifier from the prefix, display name, publisher, description, copy source) →
-`POST /api/macos/projects` creates the folder with the commented template
-(`scaffold.create_project`; YAML-safe values), moves an upload into `source/`, puts the icon
-in `dist/` → opens the project in edit mode on the Payload tab. Global **Settings** dialog
-(gear): identifier prefix (`config.yaml identifier_prefix`, else derived from existing
-projects, else com.example.pkg) + signing defaults. CLI: `init` uses the same code and the
-configured prefix; new `macpackager config prefix <prefix>`.
-Checked: tests; live inspect + create against the real Rectangle DMG (0.3 s, icon, unmounted)
-and the Chrome pkg (0.5 s) in a scratch projects dir; confirmed by the user in the browser.
+## Next: M5 (polish)
 
-**Next: M5 (polish):**
-- Payload as a target-filesystem tree (PLAN.md section 5).
-- **Verify assignment groups live before publishing.** Intune rejects `available` for
-  device groups (and allDevices, which recipe validation already catches). Look up each
-  group's type via Graph (`/groups/{id}?$select=id,displayName,groupTypes,membershipRule`;
-  a device group is usually a dynamic group with a `device.` rule, so it can't be told
-  apart from `groupTypes` alone. Consider the members' object types or a naming hint, and
-  treat it as a warning, not a hard error). Show it inline in the assignment editor (when
-  signed in) and as a pre-flight warning in Publish, *before* the app is created or the
-  package uploaded. Also warn about group names that resolve to 0 or >1 groups
-  (`content.resolve_group`) at the same point instead of failing at `/assign`.
-  Since 28a31a9 a failed `/assign` is harmless (appId + upload state are saved; the next
-  Publish only sends metadata and assignments), so this is about clearer, earlier feedback.
-- Error states, docs.
+1. **Payload as a target-filesystem tree** (PLAN.md section 5 mockup): the app from the
+   installer plus added files in their folders, drop files onto a folder, side panel for
+   dest/mode. Today it's a flat table.
+2. **Verify assignment groups live before publishing.** Intune rejects `available` for
+   device groups (allDevices is already caught by recipe validation). Look up each
+   group via Graph (`/groups/{id}?$select=id,displayName,groupTypes,membershipRule`; a
+   device group is usually a dynamic group with a `device.` rule, so `groupTypes` alone
+   isn't enough. Consider the members' object types or a naming hint, and treat it as a
+   warning, not a hard error). Show it inline in the assignment editor (when signed in)
+   and as a pre-flight warning in Publish, *before* the app is created or the package
+   uploaded. Also warn about group names that resolve to 0 or >1 groups
+   (`content.resolve_group`) at the same point. Since 28a31a9 a failed `/assign` is
+   harmless, so this is about clearer, earlier feedback.
+3. **Error states:** missing installer path, sign-in expired during a job, Graph
+   throttling, lost connection to the server (SSE reconnects, but the UI doesn't say so).
+4. **Docs:** keep README/TESTING in sync with whatever M5 changes.
 
-Notes for the web layer:
-- Static files are re-read on every request, Python only on restart. When an update adds
-  or changes endpoints, bump `API_VERSION` (api_common.py) and `EXPECTED_API_VERSION`
-  (app.js) together: an outdated server then shows a "restart" banner. Tell the user
-  to restart `macpackager ui` after backend changes.
-- API requests must never trigger an interactive sign-in: use `ctx.auth.graph()` (silent,
-  401 `not_signed_in`). Jobs use `graph(interactive=True)`; a device code then shows up as
-  a `device_code` event in that job's stream.
+Loose ends:
 - Starlette warns that `httpx` is deprecated for its TestClient (suggests `httpx2`). It
-  still works; switching was left for the user to decide.
+  still works; the user decided to keep `httpx` for now.
+- Test tenant cleanup: the wizard-created `rectangle-test` app (`3469b2e9-…`) and
+  `projects/rectangle-test`. Rectangle itself is on 2.0.5 (the user can switch the
+  source back to 2.0.6 and publish).
 
 ## Later (phase 2+)
 
