@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from ..builder import BuildResult
 from ..events import ProgressLike, as_reporter
@@ -83,8 +83,15 @@ def app_body(settings: IntuneSettings, build: BuildResult) -> dict:
 
 
 def publish(graph: GraphClient, settings: IntuneSettings, build: BuildResult,
-            progress: ProgressLike = None) -> Tuple[str, str]:
-    """Create the app, or upload a new package to settings.app_id. Returns (app_id, content_version)."""
+            progress: ProgressLike = None,
+            on_created: Optional[Callable[[str], None]] = None,
+            on_uploaded: Optional[Callable[[str, str], None]] = None) -> Tuple[str, str]:
+    """Create the app, or upload a new package to settings.app_id. Returns (app_id, content_version).
+
+    on_created(app_id) runs right after a new app exists, on_uploaded(app_id, cv_id) right
+    after the package is committed: callers persist those immediately, so a failure in a
+    later step (e.g. assignments) never leaves an app in Intune that the recipe doesn't know.
+    """
     reporter = as_reporter(progress)
     if settings.app_id:
         app_id = settings.app_id
@@ -97,7 +104,11 @@ def publish(graph: GraphClient, settings: IntuneSettings, build: BuildResult,
         app = graph.post(APPS, app_body(settings, build))
         app_id = app["id"]
         reporter.log(f"created app {app_id} ({settings.display_name})")
+        if on_created:
+            on_created(app_id)
         cv_id = upload_content(graph, app_id, build.pkg_path, CAST, reporter)
+    if on_uploaded:
+        on_uploaded(app_id, cv_id)
     assign(graph, app_id, settings.assignments, reporter)
     return app_id, cv_id
 

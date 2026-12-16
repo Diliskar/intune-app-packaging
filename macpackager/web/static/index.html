@@ -79,7 +79,7 @@
                 </span>
                 <span class="project-main">
                   <span class="project-name" x-text="p.display_name"></span>
-                  <span class="muted small" x-text="p.version ? 'v' + p.version : p.name"></span>
+                  <span class="muted small" x-text="p.name + ' · ' + (p.version ? 'v' + p.version : (p.status === 'error' ? 'problem' : 'not published'))"></span>
                 </span>
                 <span class="dot" :class="status(p.status).cls" :title="status(p.status).label + ': ' + (p.message || '')"></span>
                 <span class="spinner" x-show="p.active_job" title="job running"></span>
@@ -213,7 +213,7 @@
                 <p class="muted small status-msg" x-text="detail.message"></p>
               </div>
               <div class="actions" x-show="!editing">
-                <button :disabled="!!detail.error" @click="startEdit()">Edit</button>
+                <button :disabled="!canEdit" @click="startEdit()" :title="detail.error ? 'Fix the recipe here' : ''">Edit</button>
                 <button :disabled="busy || !!detail.error" @click="build()">Build</button>
                 <button class="primary" :disabled="busy || !!detail.error || !$store.auth.configured" @click="publish()">Publish</button>
               </div>
@@ -414,6 +414,8 @@
                               </template>
                             </div>
                             <div class="mono small muted" x-show="groupNames[a.group]" x-text="a.group"></div>
+                            <div class="small err-text" x-show="a.intent === 'available' && a.group === 'allDevices'">
+                              Available apps can only be offered to users: use All users or a user group.</div>
                           </td>
                           <td><input type="checkbox" x-model="a.exclude" :disabled="a.group === 'allDevices' || a.group === 'allUsers'"></td>
                           <td><button type="button" class="small" @click="draft.intune.assignments.splice(i, 1)">✕</button></td>

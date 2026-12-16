@@ -307,8 +307,10 @@ function macosView() {
     ],
     scriptSlots: MACOS_SCRIPT_SLOTS,
 
+    // Editable as long as the YAML parses: an invalid recipe can then be fixed here.
+    get canEdit() { return !!this.detail && Object.keys(this.detail.recipe || {}).length > 0; },
     async startEdit() {
-      if (!this.detail || this.detail.error) return;
+      if (!this.canEdit) return;
       this.draft = macosDraftFromRecipe(this.detail.recipe);
       Object.assign(this, { scriptDrafts: {}, scriptOriginal: {}, editor: null, review: null, editing: true,
                             groupQuery: {}, groupResults: [], groupRow: null });

@@ -16,6 +16,7 @@ from macpackager.intune.graph import GraphError  # noqa: E402
 from macpackager.project import load_project  # noqa: E402
 from macpackager.sources import BundleInfo  # noqa: E402
 from macpackager.state import load_state, package_fingerprint  # noqa: E402
+from macpackager.util import PackagingError  # noqa: E402
 
 APP = "3f0f2c6f-2d77-4d07-9f2a-09128b965c22"
 
@@ -182,6 +183,40 @@ class PublishTest(unittest.TestCase):
         stages = [(e.stage, e.status) for e in events if e.kind == "stage"]
         self.assertEqual(stages, [("build", "start"), ("build", "done"), ("publish", "start"), ("publish", "done")])
         self.assertEqual({e.stage for e in events if e.kind == "progress"}, {"encrypting", "uploading"})
+
+
+    def test_failed_assignment_after_create_keeps_app_id(self, _put):
+        """The app exists in Intune once created: a later failure must not lose its id (duplicate apps)."""
+        d = project_dir(self.tmp, app_id="")
+        g = FakeGraph()
+        real_post = g.post
+
+        def post(path, body):
+            if path.endswith("/assign"):
+                raise g._err(400)
+            return real_post(path, body)
+
+        g.post = post
+        with mock.patch.object(workflow, "build", return_value=fake_build(self.tmp)):
+            with self.assertRaises(PackagingError) as cm:
+                workflow.publish_project(load_project(d), g, progress=lambda m: None)
+        self.assertIn("Publish again", str(cm.exception))
+        self.assertEqual(load_project(d).intune.app_id, "new-app")              # saved to the recipe
+        state = load_state(load_project(d))
+        self.assertEqual((state["app_id"], state["content_version"]), ("new-app", "2"))
+        # next publish: package unchanged -> no new app, no new upload, just metadata + assignments
+        g.post = real_post
+        g.calls.clear()
+        res = workflow.publish_project(load_project(d), g, progress=lambda m: None)
+        self.assertEqual((res.app_id, res.uploaded, res.created), ("new-app", False, False))
+        self.assertNotIn("POST /deviceAppManagement/mobileApps", [c[0] + " " + c[1] for c in g.calls])
+
+    def test_available_all_devices_is_rejected_before_anything_happens(self, _put):
+        d = project_dir(self.tmp)
+        (d / "recipe.yaml").write_text((d / "recipe.yaml").read_text().replace("intent: required", "intent: available"))
+        with self.assertRaises(PackagingError) as cm:
+            load_project(d)
+        self.assertIn("allUsers", str(cm.exception))
 
 
 class GroupsTest(unittest.TestCase):

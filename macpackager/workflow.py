@@ -98,20 +98,38 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
     if on_build:
         on_build(result)
     created = not project.intune.app_id
+    saved = {"app_id": False, "uploaded": None}
+
+    # Persist each step as soon as it succeeded (see macos.publish).
+    def on_created(app_id: str) -> None:
+        save_state(project, app_id=app_id)
+        if project.recipe:
+            try:
+                set_app_id(project.recipe, app_id)
+                saved["app_id"] = True
+                reporter.log(f"saved appId {app_id} to {project.recipe.name}")
+            except PackagingError as exc:  # never lose the id over a recipe problem
+                reporter.log(f"warning: could not save appId to the recipe ({exc}); add 'appId: {app_id}' "
+                             "under intune: manually")
+
+    def on_uploaded(app_id: str, cv_id: str) -> None:
+        save_state(project, app_id=app_id, fingerprint=fingerprint, version=result.version,
+                   content_version=cv_id, pkg=result.pkg_path.name)
+        saved["uploaded"] = app_id
+
     reporter.stage("publish", "start")
-    app_id, cv_id = publish(graph, project.intune, result, reporter)
-    save_state(project, app_id=app_id, fingerprint=fingerprint, version=result.version,
-               content_version=cv_id, pkg=result.pkg_path.name)
-    saved = False
-    if created and project.recipe:
-        try:
-            set_app_id(project.recipe, app_id)
-            project.intune.app_id = app_id
-            saved = True
-            reporter.log(f"saved appId {app_id} to {project.recipe.name}")
-        except PackagingError as exc:  # never fail a successful publish over this
-            reporter.log(f"warning: could not save appId to the recipe ({exc}); add 'appId: {app_id}' "
-                         "under intune: manually")
+    try:
+        app_id, cv_id = publish(graph, project.intune, result, reporter, on_created=on_created,
+                                on_uploaded=on_uploaded)
+    except PackagingError as exc:
+        reporter.stage("publish", "failed")
+        if saved["uploaded"]:
+            raise PackagingError(
+                f"{exc}\n\nThe app ({saved['uploaded']}) and its package are in Intune and recorded in the "
+                "project. Fix the problem and Publish again: only metadata and assignments will be sent.") from exc
+        raise
+    if created and saved["app_id"]:
+        project.intune.app_id = app_id
     reporter.stage("publish", "done")
     return PublishResult(app_id, created=created, uploaded=True, content_version=cv_id,
-                         version=result.version, pkg=result.pkg_path.name, app_id_saved=saved)
+                         version=result.version, pkg=result.pkg_path.name, app_id_saved=saved["app_id"])

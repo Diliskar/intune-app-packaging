@@ -153,6 +153,9 @@ def load_project(recipe: Path) -> Project:
             target = a.get("group") or a.get("target")
             if not target:
                 raise PackagingError(f"assignment needs a 'group' (id/name, allDevices, allUsers): {a}")
+            if intent == "available" and str(target) == "allDevices":
+                raise PackagingError("assignment: 'available' can't target allDevices (Intune offers available "
+                                     "apps to users only): use allUsers or a user group")
             assignments.append(Assignment(intent=intent, target=str(target), exclude=bool(a.get("exclude"))))
         project.intune = IntuneSettings(
             display_name=it.get("displayName") or project.name,
