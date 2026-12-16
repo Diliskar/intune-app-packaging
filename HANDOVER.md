@@ -29,6 +29,11 @@ Confirmed live in the test tenant:
   and a **new installer version** on the existing Rectangle app (source switched to
   2.0.5 via upload → new content version + detection info). Rectangle is on 2.0.5 in the
   test tenant now.
+- From the web UI (M4, 2026-12-16): new-package wizard (Choose… and .pkg drag & drop
+  upload, prefix derived as com.z4f4c.pkg), build and publish of the wizard-created
+  `projects/rectangle-test` (app `3469b2e9-…` in the test tenant; delete it when done).
+  The first publish hit "Available intent does not support the AllDevices VirtualGroup"
+  at /assign, which exposed the lost-appId bug fixed in 28a31a9; after the fix it published.
 
 Not yet verified:
 - Uploads over 1 GB that run long enough to need the upload link renewed (`renewUpload`).
@@ -175,10 +180,22 @@ in `dist/` → opens the project in edit mode on the Payload tab. Global **Setti
 projects, else com.example.pkg) + signing defaults. CLI: `init` uses the same code and the
 configured prefix; new `macpackager config prefix <prefix>`.
 Checked: tests; live inspect + create against the real Rectangle DMG (0.3 s, icon, unmounted)
-and the Chrome pkg (0.5 s) in a scratch projects dir; not yet clicked through in a browser.
+and the Chrome pkg (0.5 s) in a scratch projects dir; confirmed by the user in the browser.
 
-**Next: M5 (polish):** Payload as a target-filesystem tree (PLAN.md section 5), error
-states, docs, and a tenant run-through of a project created entirely in the wizard.
+**Next: M5 (polish):**
+- Payload as a target-filesystem tree (PLAN.md section 5).
+- **Verify assignment groups live before publishing.** Intune rejects `available` for
+  device groups (and allDevices, which recipe validation already catches). Look up each
+  group's type via Graph (`/groups/{id}?$select=id,displayName,groupTypes,membershipRule`;
+  a device group is usually a dynamic group with a `device.` rule, so it can't be told
+  apart from `groupTypes` alone. Consider the members' object types or a naming hint, and
+  treat it as a warning, not a hard error). Show it inline in the assignment editor (when
+  signed in) and as a pre-flight warning in Publish, *before* the app is created or the
+  package uploaded. Also warn about group names that resolve to 0 or >1 groups
+  (`content.resolve_group`) at the same point instead of failing at `/assign`.
+  Since 28a31a9 a failed `/assign` is harmless (appId + upload state are saved; the next
+  Publish only sends metadata and assignments), so this is about clearer, earlier feedback.
+- Error states, docs.
 
 Notes for the web layer:
 - Static files are re-read on every request, Python only on restart. When an update adds
