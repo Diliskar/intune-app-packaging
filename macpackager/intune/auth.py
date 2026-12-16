@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -23,6 +24,7 @@ DELEGATED_SCOPES = [
 ]
 APP_SCOPES = ["https://graph.microsoft.com/.default"]
 CACHE_PATH = Path.home() / ".config" / "macpackager" / "msal_cache.json"
+_SAVE_LOCK = threading.Lock()  # the web UI uses the provider from several threads
 
 
 DeviceCodeCallback = Callable[[dict], None]
@@ -77,12 +79,25 @@ class TokenProvider:
         return {"signed_in": signed_in, "mode": "delegated",
                 "account": accounts[0].get("username") if accounts else None, "tenant": self.tenant}
 
+    def silent(self) -> Optional[str]:
+        """An access token if one can be had without user interaction, else None."""
+        if self.confidential:
+            return self()
+        accounts = self.app.get_accounts()
+        result = self.app.acquire_token_silent(DELEGATED_SCOPES, account=accounts[0]) if accounts else None
+        self._save()
+        return result.get("access_token") if result else None
+
     def sign_out(self) -> None:
         for account in self.app.get_accounts():
             self.app.remove_account(account)
         self._save()
 
     def _save(self) -> None:
+        with _SAVE_LOCK:
+            self._save_locked()
+
+    def _save_locked(self) -> None:
         if self.cache.has_state_changed:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             self.cache_path.touch(mode=0o600, exist_ok=True)

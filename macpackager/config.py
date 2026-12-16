@@ -75,3 +75,9 @@ def resolve_signing_identity(cfg: Config, recipe_enabled: Optional[bool], recipe
             "signing is enabled but no identity is configured; run "
             "'macpackager config signing --identity \"Developer ID Installer: ...\"'")
     return identity
+
+
+def projects_dir(override: Optional[Path] = None) -> Path:
+    """Where project folders live: explicit override > MACPKG_PROJECTS_DIR > ./projects."""
+    value = override or os.environ.get("MACPKG_PROJECTS_DIR") or (Path.cwd() / "projects")
+    return Path(value).expanduser().resolve()

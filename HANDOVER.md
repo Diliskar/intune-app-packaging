@@ -33,15 +33,15 @@ Not yet verified:
   logic is tested, the actual `productbuild --sign` call is not.
 - `available` and `uninstall` assignment intents.
 
-**Phase 1b (web UI) is in progress.** M0 (engine prerequisites) is done; next is M1 (backend skeleton). Plan, decisions and milestones: `PLAN.md` section 5.
+**Phase 1b (web UI) is in progress.** M0 (engine prerequisites) and M1 (backend skeleton) are done; next is M2 (project list + build/publish with live log). Plan, decisions and milestones: `PLAN.md` section 5.
 
 ## Environment
 
-- macOS 26, system Python **3.9.6** from the Xcode Command Line Tools. Keep the code
-  3.9-compatible: `from __future__ import annotations`, no `X | Y` at runtime, no
-  `match`, no `tomllib`.
-- venv at `.venv` (`pip install -e .`). Dependencies: cryptography, msal, requests,
-  PyYAML, `urllib3<2` (the system Python is built with LibreSSL).
+- macOS 26, **Python 3.14** from python.org (`/usr/local/bin/python3.14`, OpenSSL 3.5).
+  The project requires Python >= 3.12. The old Xcode CLT Python 3.9 is no longer used.
+- venv at `.venv` (`pip install -e '.[web,dev]'`). Dependencies: cryptography, msal,
+  requests, PyYAML, ruamel.yaml; extra `web`: fastapi, uvicorn, python-multipart;
+  extra `dev`: httpx (for FastAPI's TestClient).
 - No Homebrew. macOS has no `timeout` command; to guard against hanging tests, use
   `faulthandler.dump_traceback_later`.
 - Auth: environment variables `MACPKG_TENANT_ID` and `MACPKG_CLIENT_ID` (plus an optional
@@ -56,7 +56,7 @@ Not yet verified:
 
 ```sh
 source .venv/bin/activate
-python -m unittest discover -s tests      # 36 tests, ~6 s, builds real pkgs
+python -m unittest discover -s tests      # 47 tests, ~6 s, builds real pkgs
 ```
 
 ## Code map
@@ -77,8 +77,14 @@ python -m unittest discover -s tests      # 36 tests, ~6 s, builds real pkgs
 | `macpackager/recipe_io.py` | Writes `recipe.yaml` with ruamel round-trip (comments kept), validates before replacing; `save_recipe`, `render_recipe`, `set_app_id` |
 | `macpackager/intune/content.py` | Platform-neutral: content version + encrypt + blob upload + commit, `assign`, `search_groups`, `group_names`, `portal_url` |
 | `macpackager/intune/macos.py` | `macOSPkgApp`: metadata/detection bodies, `publish()`, `update_metadata()`, `list_pkg_apps()` |
-| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `groups`, `config` |
-| `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph, workflow, groups), `test_recipe_io`, `test_events` (reporter, auth) |
+| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `groups`, `ui`, `config` |
+| `macpackager/web/app.py` | FastAPI app factory + security middleware (Host check, per-launch token → cookie, CSRF header) |
+| `macpackager/web/jobs.py` | `JobManager`: one worker thread, per-job event buffer, `macpackager` log capture |
+| `macpackager/web/auth.py` | `AuthService`: silent tokens for API calls, device code only inside jobs (`device_code` event) |
+| `macpackager/web/api_common.py` | `/api/info`, `/api/auth/*`, `/api/groups`, `/api/jobs` (+ SSE), `/api/settings`, `/api/fs/browse` |
+| `macpackager/web/server.py` | `macpackager ui`: binds 127.0.0.1, prints/opens the tokenised URL |
+| `macpackager/web/static/` | `api.js` (fetch + SSE client), `app.css` (theme tokens, dark mode), placeholder `index.html` |
+| `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph, workflow, groups), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE) |
 
 **The engine is UI-agnostic on purpose.** All logic lives in the modules above. The
 CLI is a thin layer, and the web UI should be one too: call `load_project`, `build`,
@@ -119,9 +125,22 @@ group search (`content.search_groups`, `macpackager groups`); `upload.py` split 
 `intune/content.py` (shared with Windows later) and `intune/macos.py`; publish logic moved
 from the CLI into `workflow.publish_project`.
 
-**Next: M1**, the backend skeleton: `macpackager ui`, Host check + per-launch token,
-job runner (one job at a time) with SSE replay, auth/settings/fs endpoints. Pin FastAPI,
-uvicorn and python-multipart to versions that still support Python 3.9.
+**M1 done (backend skeleton):** `macpackager ui [--port] [--projects-dir] [--no-browser]`;
+security middleware; job runner with SSE replay (`Last-Event-ID`); auth/groups/settings/fs
+endpoints; placeholder page with the macOS | Windows tabs, sign-in (device code shown in
+the page) and a jobs/log panel. Not yet tried against the tenant from the browser.
+
+**Next: M2**: vendor Alpine.js into `web/static/vendor/` (pinned version), `api_macos.py`
+(`/api/macos/projects` list/detail, `build` and `publish` as jobs via `workflow.*` with
+`auth.graph(interactive=True)`), the project list + read-only detail view and the live log
+with progress bars.
+
+Notes for the web layer:
+- API requests must never trigger an interactive sign-in: use `ctx.auth.graph()` (silent,
+  401 `not_signed_in`). Jobs use `graph(interactive=True)`; a device code then shows up as
+  a `device_code` event in that job's stream.
+- Starlette warns that `httpx` is deprecated for its TestClient (suggests `httpx2`). It
+  still works; switching was left for the user to decide.
 
 ## Later (phase 2+)
 

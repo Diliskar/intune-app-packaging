@@ -8,6 +8,7 @@
   macpackager apps                           list macOS PKG apps in Intune
   macpackager groups <search>                find Entra ID groups for assignments
   macpackager config show|signing            global settings (default signing)
+  macpackager ui [--port 8765]               local web UI
 """
 from __future__ import annotations
 
@@ -178,6 +179,16 @@ def cmd_groups(args) -> None:
         print("no matching groups")
 
 
+def cmd_ui(args) -> None:
+    from .config import projects_dir
+    try:
+        from .web.server import serve
+    except ImportError as exc:
+        raise PackagingError(f"web UI dependencies are missing ({exc.name}): pip install -e '.[web]'")
+    serve(projects_dir(Path(args.projects_dir) if args.projects_dir else None), port=args.port,
+          open_browser=not args.no_browser)
+
+
 def cmd_config_show(args) -> None:
     cfg = load_config()
     print(f"config file:      {CONFIG_PATH}{'' if CONFIG_PATH.is_file() else ' (not created yet)'}")
@@ -248,6 +259,12 @@ def main(argv=None) -> int:
     s = sub.add_parser("groups", help="search Entra ID groups by display name")
     s.add_argument("query")
     s.set_defaults(func=cmd_groups)
+
+    s = sub.add_parser("ui", help="start the local web UI")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--projects-dir", help="project folders (default $MACPKG_PROJECTS_DIR or ./projects)")
+    s.add_argument("--no-browser", action="store_true", help="don't open the browser")
+    s.set_defaults(func=cmd_ui)
 
     s = sub.add_parser("config", help="global settings")
     csub = s.add_subparsers(dest="config_command", required=True)

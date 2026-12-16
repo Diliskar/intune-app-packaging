@@ -6,12 +6,13 @@ See [PLAN.md](PLAN.md) for the design and roadmap.
 
 ## Setup
 
-Requires macOS with the Xcode Command Line Tools (`xcode-select --install`) for `python3`.
+Requires macOS with the Xcode Command Line Tools (`xcode-select --install`, for
+`pkgbuild`/`productbuild`) and Python 3.12 or newer (e.g. the python.org installer).
 
 ```sh
-python3 -m venv .venv
+python3.14 -m venv .venv
 .venv/bin/pip install --upgrade pip
-.venv/bin/pip install -e .
+.venv/bin/pip install -e '.[web,dev]'      # '.' alone is enough for the CLI
 source .venv/bin/activate
 python -m unittest discover -s tests -v     # offline tests (builds real pkgs)
 ```
@@ -56,6 +57,15 @@ of creating a duplicate:
 What was last uploaded is stored in `<project>/.macpackager-state.json`.
 
 See [examples/firefox/recipe.yaml](examples/firefox/recipe.yaml) for a full recipe.
+
+## Web UI (in development)
+
+```sh
+macpackager ui                 # starts on http://127.0.0.1:8765 and opens the browser
+```
+
+It only listens on localhost. The printed link contains a one-time token for this run;
+other browser tabs or sites can't use the API without it. Needs `pip install -e '.[web]'`.
 
 ## Signing
 

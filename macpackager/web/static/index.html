@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>macpackager</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">macpackager <span id="version" class="muted"></span></div>
+  <nav id="platforms" class="tabs" role="tablist"></nav>
+  <div id="auth" class="auth"></div>
+</header>
+
+<main class="shell">
+  <section id="platform-macos" class="platform">
+    <div class="placeholder">
+      <h2>macOS</h2>
+      <p class="muted">Backend skeleton (M1). The project list and wizard follow in M2–M4.</p>
+      <p>Projects folder: <code id="projects-dir"></code></p>
+    </div>
+  </section>
+  <section id="platform-windows" class="platform" hidden>
+    <div class="placeholder"><h2>Windows</h2><p class="muted">Windows packaging (Win32 apps) is planned for a later phase.</p></div>
+  </section>
+
+  <aside class="panel">
+    <h3>Jobs</h3>
+    <ul id="jobs" class="jobs"></ul>
+    <h3>Live log</h3>
+    <div id="devicecode" class="devicecode" hidden></div>
+    <pre id="log" class="log"></pre>
+  </aside>
+</main>
+
+<script src="/static/api.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function loadInfo() {
+  const info = await api.get("/api/info");
+  $("version").textContent = "v" + info.version;
+  $("projects-dir").textContent = info.projects_dir;
+  const nav = $("platforms");
+  nav.innerHTML = "";
+  for (const p of info.platforms) {
+    const b = document.createElement("button");
+    b.textContent = p.label + (p.enabled ? "" : " (soon)");
+    b.setAttribute("role", "tab");
+    b.dataset.platform = p.id;
+    b.onclick = () => selectPlatform(p.id);
+    nav.appendChild(b);
+  }
+  selectPlatform("macos");
+}
+
+function selectPlatform(id) {
+  for (const b of $("platforms").children) b.setAttribute("aria-selected", String(b.dataset.platform === id));
+  for (const s of document.querySelectorAll(".platform")) s.hidden = s.id !== "platform-" + id;
+}
+
+async function loadAuth() {
+  const st = await api.get("/api/auth/status");
+  const el = $("auth");
+  if (!st.configured) {
+    el.innerHTML = `<span class="pill warn" title="${escapeHtml(st.error || "")}">Intune not configured</span>`;
+  } else if (st.signed_in) {
+    el.innerHTML = `<span class="pill ok">${escapeHtml(st.account || "app-only")}</span> <button id="signout">Sign out</button>`;
+    $("signout").onclick = async () => { await api.post("/api/auth/signout"); loadAuth(); };
+  } else {
+    el.innerHTML = `<span class="pill">Not signed in</span> <button id="signin" class="primary">Sign in</button>`;
+    $("signin").onclick = signIn;
+    if (st.signin_job) follow(st.signin_job);
+  }
+}
+
+async function signIn() {
+  const job = await api.post("/api/auth/signin");
+  follow(job.id);
+}
+
+function follow(jobId) {
+  $("log").textContent = "";
+  api.followJob(jobId, {
+    log: (e) => appendLog(e.message),
+    progress: (e) => appendLog(`${e.stage} ${Math.round((100 * e.done) / e.total)}%`),
+    device_code: (e) => {
+      const dc = $("devicecode");
+      dc.hidden = false;
+      dc.innerHTML = `Sign in at <a href="${escapeHtml(e.verification_uri)}" target="_blank" rel="noopener">${escapeHtml(e.verification_uri)}</a>
+        with code <code class="code">${escapeHtml(e.user_code)}</code> <button id="copycode">Copy</button>`;
+      $("copycode").onclick = () => navigator.clipboard.writeText(e.user_code);
+    },
+    status: (e) => { appendLog(`[${e.status}]${e.error ? " " + e.error : ""}`); loadJobs(); },
+    end: () => { $("devicecode").hidden = true; loadAuth(); },
+  });
+}
+
+function appendLog(line) {
+  const log = $("log");
+  log.textContent += line + "\n";
+  log.scrollTop = log.scrollHeight;
+}
+
+async function loadJobs() {
+  const jobs = await api.get("/api/jobs");
+  $("jobs").innerHTML = jobs.slice(0, 10).map((j) =>
+    `<li><span class="pill ${j.status === "succeeded" ? "ok" : j.status === "failed" ? "err" : ""}">${j.status}</span> ${escapeHtml(j.title)}</li>`
+  ).join("") || `<li class="muted">No jobs yet</li>`;
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+loadInfo().then(loadAuth).then(loadJobs).catch((e) => appendLog("error: " + e.message));
+</script>
+</body>
+</html>

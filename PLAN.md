@@ -137,7 +137,7 @@ group names.
 | Topic | Decision |
 |---|---|
 | Frontend | Plain HTML/JS + **Alpine.js** vendored in the repo, served by FastAPI from `macpackager/web/static/`. No Node, no build step. The REST/SSE API is the contract, so a React rewrite later would only replace `static/`. |
-| Backend | **FastAPI + uvicorn** as an optional extra (`pip install -e '.[web]'`), pinned to versions that still support Python 3.9. |
+| Backend | **FastAPI + uvicorn** as an optional extra (`pip install -e '.[web]'`). Python >= 3.12 (3.14 in use). |
 | Hosting | Localhost only (`127.0.0.1`), single user, the existing MSAL sign-in. Shared hosting is not planned yet. |
 | Scope v1 | Project list (open, edit, build, publish existing recipes) + new-package wizard + live log. The update flow stays phase 2. |
 | Source pick | Server-side path field with a file browser (no copying of big installers) **and** drag & drop upload into `projects/<name>/source/`. |
