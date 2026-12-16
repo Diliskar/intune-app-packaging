@@ -34,9 +34,9 @@ const api = (() => {
   // Returns the EventSource; it reconnects (and resumes via Last-Event-ID) on its own.
   function followJob(jobId, handlers) {
     const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
-    const kinds = ["log", "progress", "stage", "status", "device_code"];
-    for (const kind of kinds) {
-      es.addEventListener(kind, (ev) => handlers[kind] && handlers[kind](JSON.parse(ev.data)));
+    for (const kind of Object.keys(handlers)) {
+      if (kind === "end") continue;
+      es.addEventListener(kind, (ev) => handlers[kind](JSON.parse(ev.data)));
     }
     es.addEventListener("end", () => { es.close(); handlers.end && handlers.end(); });
     return es;

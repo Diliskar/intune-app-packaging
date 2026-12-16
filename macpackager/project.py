@@ -103,6 +103,10 @@ def load_project(recipe: Path) -> Project:
         data = yaml.safe_load(recipe.read_text()) or {}
     except FileNotFoundError:
         raise PackagingError(f"recipe not found: {recipe}")
+    except yaml.YAMLError as exc:
+        raise PackagingError(f"{recipe.name} is not valid YAML: {exc}")
+    if not isinstance(data, dict):
+        raise PackagingError(f"{recipe.name} must be a YAML mapping (key: value)")
     base = recipe.parent
 
     for key in ("name", "source", "identifier"):

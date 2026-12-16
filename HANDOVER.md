@@ -33,7 +33,7 @@ Not yet verified:
   logic is tested, the actual `productbuild --sign` call is not.
 - `available` and `uninstall` assignment intents.
 
-**Phase 1b (web UI) is in progress.** M0 (engine prerequisites) and M1 (backend skeleton) are done; next is M2 (project list + build/publish with live log). Plan, decisions and milestones: `PLAN.md` section 5.
+**Phase 1b (web UI) is in progress.** M0 (engine), M1 (backend skeleton) and M2 (project list, project view, Build/Publish with live log) are done; next is M3 (editing). Plan, decisions and milestones: `PLAN.md` section 5.
 
 ## Environment
 
@@ -57,7 +57,7 @@ Not yet verified:
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 47 tests, ~8 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 53 tests, ~8 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -83,9 +83,10 @@ uv run macpackager ui
 | `macpackager/web/app.py` | FastAPI app factory + security middleware (Host check, per-launch token → cookie, CSRF header) |
 | `macpackager/web/jobs.py` | `JobManager`: one worker thread, per-job event buffer, `macpackager` log capture |
 | `macpackager/web/auth.py` | `AuthService`: silent tokens for API calls, device code only inside jobs (`device_code` event) |
+| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps` |
 | `macpackager/web/api_common.py` | `/api/info`, `/api/auth/*`, `/api/groups`, `/api/jobs` (+ SSE), `/api/settings`, `/api/fs/browse` |
 | `macpackager/web/server.py` | `macpackager ui`: binds 127.0.0.1, prints/opens the tokenised URL |
-| `macpackager/web/static/` | `api.js` (fetch + SSE client), `app.css` (theme tokens, dark mode), placeholder `index.html` |
+| `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell, auth/console/toast stores), `platform/macos.js`, `api.js` (fetch + SSE), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
 | `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph, workflow, groups), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE) |
 
 **The engine is UI-agnostic on purpose.** All logic lives in the modules above. The
@@ -132,10 +133,18 @@ security middleware; job runner with SSE replay (`Last-Event-ID`); auth/groups/s
 endpoints; placeholder page with the macOS | Windows tabs, sign-in (device code shown in
 the page) and a jobs/log panel. Not yet tried against the tenant from the browser.
 
-**Next: M2**: vendor Alpine.js into `web/static/vendor/` (pinned version), `api_macos.py`
-(`/api/macos/projects` list/detail, `build` and `publish` as jobs via `workflow.*` with
-`auth.graph(interactive=True)`), the project list + read-only detail view and the live log
-with progress bars.
+**M2 done:** project list (status new/published/changed/error from the fingerprint, cached
+by size+mtime via `state.package_fingerprint_cached`), read-only project view with the six
+wizard sections, script viewer, recipe YAML, live Intune state + group names when signed in,
+Build/Publish (signing override, force upload, confirm dialog mentioning that assignments
+are replaced), job console with stages, progress bars (rate/ETA), device-code banner, and
+resume of a running job after reload. Checked: API against the real projects, JS +
+Alpine expression syntax via JavaScriptCore (`jsc`); the user checks it in the browser.
+
+**Next: M3 (editing):** the six sections become forms; `PUT /api/macos/projects/{name}`
+with `?dry_run=1` returning the YAML diff (`recipe_io.render_recipe`), save via
+`recipe_io.save_recipe`; file uploads into `files/` and `scripts/` (python-multipart);
+script editor; group search in the assignment editor (`/api/groups`).
 
 Notes for the web layer:
 - API requests must never trigger an interactive sign-in: use `ctx.auth.graph()` (silent,

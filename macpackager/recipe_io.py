@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
@@ -128,7 +129,10 @@ def _merge_value(old: Any, new: Any, path: tuple) -> Any:
 def _load_rt(recipe: Path) -> CommentedMap:
     if not recipe.exists():
         return CommentedMap()
-    data = _yaml().load(recipe.read_text())
+    try:
+        data = _yaml().load(recipe.read_text())
+    except YAMLError as exc:
+        raise PackagingError(f"{recipe.name} is not valid YAML: {exc}")
     if data is None:
         return CommentedMap()
     if not isinstance(data, CommentedMap):

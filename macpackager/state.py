@@ -71,3 +71,42 @@ def save_state(project: Project, **values) -> None:
     state = load_state(project)
     state.update(values, updated=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
+
+
+# -- cached fingerprint (web UI: project list refreshes often, sources can be GBs) --
+
+_FP_CACHE: dict = {}
+_FP_CACHE_MAX = 256
+
+
+def _stat_signature(path: Path) -> tuple:
+    """Cheap change signature: (relative name, size, mtime_ns) of every file below path."""
+    def one(p: Path, rel: str) -> tuple:
+        st = p.lstat()
+        return (rel, st.st_size, st.st_mtime_ns)
+
+    if not path.is_dir() or path.is_symlink():
+        return (one(path, ""),)
+    sig = [one(path, "")]
+    for dirpath, dirnames, filenames in os.walk(path):
+        dirnames.sort()
+        for name in sorted(filenames + dirnames):
+            p = Path(dirpath) / name
+            sig.append(one(p, str(p.relative_to(path))))
+    return tuple(sig)
+
+
+def package_fingerprint_cached(project: Project, sign_identity: Optional[str]) -> str:
+    """Same value as package_fingerprint(), but only re-hashes when an input's size/mtime changed."""
+    paths = [project.source] + [f.src for f in project.files] + \
+        [s for s in (project.preinstall, project.postinstall) if s]
+    key = (project.identifier, project.version, project.app_install_dir, sign_identity,
+           tuple((f.dest, f.mode) for f in project.files), bool(project.preinstall), bool(project.postinstall),
+           tuple((str(p), _stat_signature(p)) for p in paths))
+    fp = _FP_CACHE.get(key)
+    if fp is None:
+        fp = package_fingerprint(project, sign_identity)
+        if len(_FP_CACHE) >= _FP_CACHE_MAX:
+            _FP_CACHE.clear()
+        _FP_CACHE[key] = fp
+    return fp

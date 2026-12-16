@@ -126,8 +126,9 @@ def create_app(projects_dir: Path, token: Optional[str] = None,
     async def _packaging_error(request: Request, exc: PackagingError):
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
-    from . import api_common
+    from . import api_common, api_macos
     app.include_router(api_common.router)
+    app.include_router(api_macos.router)
 
     @app.get("/", include_in_schema=False)
     async def index():

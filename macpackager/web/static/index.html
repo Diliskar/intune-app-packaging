@@ -5,116 +5,342 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>macpackager</title>
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/api.js"></script>
+<script src="/static/app.js"></script>
+<script src="/static/platform/macos.js"></script>
+<script defer src="/static/vendor/alpine-3.14.9.min.js"></script>
 </head>
-<body>
+<body x-data="appShell()" x-cloak>
+
 <header class="topbar">
-  <div class="brand">macpackager <span id="version" class="muted"></span></div>
-  <nav id="platforms" class="tabs" role="tablist"></nav>
-  <div id="auth" class="auth"></div>
+  <div class="brand">macpackager <span class="muted" x-text="info ? 'v' + info.version : ''"></span></div>
+  <nav class="tabs" role="tablist">
+    <template x-for="p in (info?.platforms || [])" :key="p.id">
+      <button role="tab" :aria-selected="platform === p.id" @click="select(p.id)">
+        <span x-text="p.label"></span><span class="muted" x-show="!p.enabled"> (soon)</span>
+      </button>
+    </template>
+  </nav>
+  <div class="auth" x-data>
+    <template x-if="$store.auth.loaded && !$store.auth.configured">
+      <span class="pill warn" :title="$store.auth.error">Intune not configured</span>
+    </template>
+    <template x-if="$store.auth.configured && $store.auth.signedIn">
+      <span class="auth-row">
+        <span class="pill ok" x-text="$store.auth.account || 'app-only'"></span>
+        <button class="small" @click="$store.auth.signOut()">Sign out</button>
+      </span>
+    </template>
+    <template x-if="$store.auth.loaded && $store.auth.configured && !$store.auth.signedIn">
+      <span class="auth-row">
+        <span class="pill">Not signed in</span>
+        <button class="primary small" :disabled="$store.auth.busy" @click="$store.auth.signIn()">Sign in</button>
+      </span>
+    </template>
+  </div>
 </header>
 
-<main class="shell">
-  <section id="platform-macos" class="platform">
-    <div class="placeholder">
-      <h2>macOS</h2>
-      <p class="muted">Backend skeleton (M1). The project list and wizard follow in M2–M4.</p>
-      <p>Projects folder: <code id="projects-dir"></code></p>
-    </div>
-  </section>
-  <section id="platform-windows" class="platform" hidden>
-    <div class="placeholder"><h2>Windows</h2><p class="muted">Windows packaging (Win32 apps) is planned for a later phase.</p></div>
-  </section>
+<!-- device code: shown for whichever job needs an interactive sign-in -->
+<div class="devicecode-banner" x-data x-show="$store.console.deviceCode" x-transition>
+  <div>
+    <strong>Microsoft sign-in:</strong> open
+    <a :href="$store.console.deviceCode?.verification_uri" target="_blank" rel="noopener" x-text="$store.console.deviceCode?.verification_uri"></a>
+    and enter
+    <code class="code" x-text="$store.console.deviceCode?.user_code"></code>
+    <button class="small" @click="$store.console.copyCode()">Copy code</button>
+  </div>
+</div>
 
-  <aside class="panel">
-    <h3>Jobs</h3>
-    <ul id="jobs" class="jobs"></ul>
-    <h3>Live log</h3>
-    <div id="devicecode" class="devicecode" hidden></div>
-    <pre id="log" class="log"></pre>
+<main class="shell">
+  <!-- ============================ macOS ============================ -->
+  <template x-if="platform === 'macos'">
+    <div class="platform" x-data="macosView()">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <h2>Projects</h2>
+          <button class="small" @click="loadProjects()" title="Refresh">↻</button>
+        </div>
+        <p class="muted small" x-show="!loading && !projects.length">
+          No projects in <code x-text="info?.projects_dir"></code> yet.
+        </p>
+        <ul class="projects">
+          <template x-for="p in projects" :key="p.name">
+            <li>
+              <button class="project" :class="{ active: selected === p.name }" @click="open(p.name)">
+                <span class="project-icon">
+                  <img x-show="p.has_icon" :src="`/api/macos/projects/${encodeURIComponent(p.name)}/icon`" alt="" loading="lazy">
+                </span>
+                <span class="project-main">
+                  <span class="project-name" x-text="p.display_name"></span>
+                  <span class="muted small" x-text="p.version ? 'v' + p.version : p.name"></span>
+                </span>
+                <span class="dot" :class="status(p.status).cls" :title="status(p.status).label + ': ' + (p.message || '')"></span>
+                <span class="spinner" x-show="p.active_job" title="job running"></span>
+              </button>
+            </li>
+          </template>
+        </ul>
+        <button class="new-package" disabled title="New-package wizard arrives in M4">+ New package</button>
+      </aside>
+
+      <section class="content">
+        <template x-if="detailError">
+          <div class="card error-card"><strong>Could not load project.</strong> <span x-text="detailError"></span></div>
+        </template>
+
+        <template x-if="detail">
+          <div>
+            <!-- header -->
+            <div class="project-header">
+              <div class="big-icon">
+                <img x-show="detail.has_icon" :src="iconUrl()" alt="">
+              </div>
+              <div class="project-title">
+                <h1 x-text="intuneCfg.displayName || recipe.name || detail.name"></h1>
+                <div class="meta">
+                  <span class="pill" :class="status(detail.status).cls" x-text="status(detail.status).label"></span>
+                  <span x-show="detail.state?.version">v<span x-text="detail.state?.version"></span> in Intune</span>
+                  <template x-if="detail.app_id">
+                    <a :href="detail.portal_url" target="_blank" rel="noopener" class="mono small" x-text="detail.app_id"></a>
+                  </template>
+                </div>
+                <p class="muted small status-msg" x-text="detail.message"></p>
+              </div>
+              <div class="actions">
+                <button disabled title="Editing arrives in M3">Edit</button>
+                <button :disabled="busy || !!detail.error" @click="build()">Build</button>
+                <button class="primary" :disabled="busy || !!detail.error || !$store.auth.configured" @click="publish()">Publish</button>
+              </div>
+            </div>
+            <div class="action-options">
+              <label>Signing
+                <select x-model="sign" :disabled="busy">
+                  <option value="default" x-text="'Recipe / default (' + signingLabel + ')'"></option>
+                  <option value="on">Sign this build</option>
+                  <option value="off">Don't sign</option>
+                </select>
+              </label>
+              <label class="check" x-show="detail.app_id" title="Rebuild and upload even if the package inputs are unchanged">
+                <input type="checkbox" x-model="forceUpload" :disabled="busy"> Force upload
+              </label>
+              <span class="muted small" x-show="detail.signing?.error" x-text="detail.signing?.error"></span>
+            </div>
+
+            <template x-if="detail.error">
+              <div class="card error-card"><strong>Invalid recipe:</strong> <span x-text="detail.error"></span></div>
+            </template>
+
+            <div class="cards">
+              <!-- ① Source -->
+              <div class="card">
+                <h3><span class="step">1</span> Source</h3>
+                <template x-if="detail.source">
+                  <dl>
+                    <dt>Installer</dt>
+                    <dd><span class="mono" x-text="detail.source.name"></span>
+                      <span class="pill err" x-show="!detail.source.exists">missing</span></dd>
+                    <dt>Type</dt>
+                    <dd x-text="{dmg: 'Disk image (.dmg)', pkg: 'Installer package (.pkg)', app: 'Application (.app)'}[detail.source.kind] || '—'"></dd>
+                    <dt x-show="detail.source.size">Size</dt>
+                    <dd x-show="detail.source.size" x-text="fmt.bytes(detail.source.size)"></dd>
+                    <dt>Path</dt>
+                    <dd class="mono small wrap" x-text="detail.source.path"></dd>
+                    <dt>Identifier</dt>
+                    <dd class="mono" x-text="recipe.identifier"></dd>
+                  </dl>
+                </template>
+              </div>
+
+              <!-- ② Payload -->
+              <div class="card">
+                <h3><span class="step">2</span> Payload</h3>
+                <p class="note" x-show="passthrough">Vendor pkg with no additions: it is uploaded unchanged and keeps the vendor signature.</p>
+                <p class="muted" x-show="!detail.files?.length && !passthrough">No extra files.</p>
+                <table class="table" x-show="detail.files?.length">
+                  <thead><tr><th>Destination on the Mac</th><th>Mode</th></tr></thead>
+                  <tbody>
+                    <template x-for="f in detail.files" :key="f.dest">
+                      <tr>
+                        <td><div class="mono small wrap" x-text="f.dest"></div>
+                          <div class="muted small">from <span x-text="f.rel || f.path"></span>
+                            <span class="pill err" x-show="!f.exists">missing</span></div></td>
+                        <td class="mono small" x-text="f.mode || 'keep'"></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- ③ Scripts -->
+              <div class="card">
+                <h3><span class="step">3</span> Scripts</h3>
+                <dl>
+                  <template x-for="s in [
+                      ['preinstall', 'pkg preinstall', 'run by macOS Installer'],
+                      ['postinstall', 'pkg postinstall', 'run by macOS Installer'],
+                      ['intune_pre', 'Intune pre-install', 'run by the Intune agent'],
+                      ['intune_post', 'Intune post-install', 'run by the Intune agent']]" :key="s[0]">
+                    <div class="dl-row">
+                      <dt :title="s[2]" x-text="s[1]"></dt>
+                      <dd>
+                        <template x-if="detail.scripts?.[s[0]]">
+                          <span><span class="mono small" x-text="detail.scripts[s[0]].rel || detail.scripts[s[0]].name"></span>
+                            <button class="link" @click="viewScript(s[0], s[1])">view</button></span>
+                        </template>
+                        <span class="muted" x-show="!detail.scripts?.[s[0]]">—</span>
+                      </dd>
+                    </div>
+                  </template>
+                </dl>
+              </div>
+
+              <!-- ④ Intune -->
+              <div class="card">
+                <h3><span class="step">4</span> Intune</h3>
+                <dl>
+                  <dt>Name</dt><dd x-text="intuneCfg.displayName || recipe.name"></dd>
+                  <dt>Publisher</dt><dd x-text="intuneCfg.publisher || '—'"></dd>
+                  <dt>Description</dt><dd class="wrap" x-text="intuneCfg.description || '—'"></dd>
+                  <dt>Minimum macOS</dt><dd x-text="intuneCfg.minimumOS || '13.0'"></dd>
+                  <dt>Version detection</dt><dd x-text="intuneCfg.ignoreVersionDetection ? 'ignored (any version counts as installed)' : 'on'"></dd>
+                  <template x-for="k in ['developer', 'owner', 'notes', 'informationUrl', 'privacyUrl']" :key="k">
+                    <div class="dl-row" x-show="intuneCfg[k]"><dt x-text="k"></dt><dd class="wrap" x-text="intuneCfg[k]"></dd></div>
+                  </template>
+                </dl>
+                <div class="live" x-show="detail.app_id">
+                  <h4>In Intune now</h4>
+                  <p class="muted small" x-show="!$store.auth.signedIn">Sign in to see the live state.</p>
+                  <p class="small err-text" x-show="intuneError" x-text="intuneError"></p>
+                  <template x-if="intune">
+                    <dl>
+                      <dt>Version</dt><dd x-text="intune.primaryBundleVersion || '—'"></dd>
+                      <dt>State</dt><dd x-text="intune.publishingState || '—'"></dd>
+                      <dt>Package</dt><dd class="mono small" x-text="intune.fileName || '—'"></dd>
+                      <dt>Modified</dt><dd x-text="fmt.date(intune.lastModifiedDateTime)"></dd>
+                    </dl>
+                  </template>
+                </div>
+              </div>
+
+              <!-- ⑤ Assignments -->
+              <div class="card">
+                <h3><span class="step">5</span> Assignments</h3>
+                <p class="muted" x-show="!assignments.length">No assignments: the app is not deployed to anyone.</p>
+                <table class="table" x-show="assignments.length">
+                  <thead><tr><th>Intent</th><th>Target</th><th></th></tr></thead>
+                  <tbody>
+                    <template x-for="(a, i) in assignments" :key="i">
+                      <tr>
+                        <td x-text="a.intent"></td>
+                        <td><span x-text="groupLabel(a.group || a.target)"></span>
+                          <div class="mono small muted" x-show="groupNames[a.group]" x-text="a.group"></div></td>
+                        <td><span class="pill" x-show="a.exclude">exclude</span></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+                <p class="note small">Publish replaces all assignments of the app in Intune with this list.</p>
+              </div>
+
+              <!-- ⑥ Builds -->
+              <div class="card">
+                <h3><span class="step">6</span> Builds &amp; uploads</h3>
+                <dl>
+                  <dt>Signing</dt><dd x-text="signingLabel"></dd>
+                  <dt>Last upload</dt>
+                  <dd x-text="detail.state?.updated ? fmt.ago(detail.state.updated) + (detail.state.pkg ? ' · ' + detail.state.pkg : '') : 'never'"></dd>
+                </dl>
+                <table class="table" x-show="detail.dist?.length">
+                  <thead><tr><th>Built package</th><th>Size</th><th>Built</th></tr></thead>
+                  <tbody>
+                    <template x-for="b in detail.dist" :key="b.name">
+                      <tr><td class="mono small" x-text="b.name"></td><td x-text="fmt.bytes(b.size)"></td><td x-text="fmt.ago(b.mtime)"></td></tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <details class="card yaml" :open="showYaml" @toggle="showYaml = $event.target.open">
+              <summary>recipe.yaml <span class="muted small mono" x-text="detail.recipe_path"></span></summary>
+              <pre x-text="detail.yaml"></pre>
+            </details>
+          </div>
+        </template>
+
+        <template x-if="!detail && !detailError && !loading && projects.length">
+          <p class="muted">Select a project.</p>
+        </template>
+      </section>
+
+      <!-- script viewer -->
+      <div class="modal" x-show="script" x-transition.opacity @keydown.escape.window="script = null" @click.self="script = null">
+        <div class="modal-box">
+          <div class="modal-head"><strong x-text="script?.title"></strong>
+            <span class="mono small muted" x-text="script?.path"></span>
+            <button class="small" @click="script = null">Close</button></div>
+          <pre class="script" x-text="script?.content"></pre>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <!-- ============================ Windows ============================ -->
+  <template x-if="platform === 'windows'">
+    <div class="platform-placeholder card">
+      <h2>Windows</h2>
+      <p class="muted">Windows packaging (Win32 apps, <code>.intunewin</code>) is planned for a later phase.
+        It will reuse the sign-in, assignments, jobs and live log from the macOS side.</p>
+    </div>
+  </template>
+
+  <!-- ============================ job console ============================ -->
+  <aside class="console" x-data="jobConsole()">
+    <div class="console-head">
+      <h2>Activity</h2>
+      <template x-if="$store.console.job">
+        <span class="console-job">
+          <span x-text="$store.console.job.title"></span>
+          <span class="pill" :class="{succeeded: 'ok', failed: 'err'}[$store.console.job.status] || ''" x-text="$store.console.job.status"></span>
+        </span>
+      </template>
+    </div>
+
+    <div class="stages" x-show="$store.console.stages.length">
+      <template x-for="s in $store.console.stages" :key="s.name">
+        <span class="stage" :class="s.status"><span x-text="s.name"></span></span>
+      </template>
+    </div>
+
+    <template x-for="t in $store.console.tasks" :key="t.stage + t.started">
+      <div class="task">
+        <div class="task-label"><span x-text="t.stage"></span>
+          <span class="muted small" x-text="fmt.bytes(t.done) + ' / ' + fmt.bytes(t.total)"></span>
+          <span class="muted small" x-text="t.finished ? fmt.duration(t.elapsed) : (fmt.bytes(t.rate) + '/s · ETA ' + $store.console.eta(t))"></span>
+          <span class="task-pct" x-text="fmt.pct(t.done, t.total) + '%'"></span></div>
+        <div class="bar"><div class="bar-fill" :class="{ done: t.finished }" :style="`width: ${fmt.pct(t.done, t.total)}%`"></div></div>
+      </div>
+    </template>
+
+    <pre class="log" x-ref="log" @scroll="onScroll()"><template x-for="(l, i) in $store.console.lines" :key="i"><div :class="'lvl-' + l.level" x-text="l.text"></div></template><span class="muted" x-show="!$store.console.lines.length">Build and publish output appears here.</span></pre>
+
+    <details class="recent" @toggle="$event.target.open && $store.console.loadRecent()">
+      <summary>Recent jobs</summary>
+      <ul>
+        <template x-for="j in $store.console.recent" :key="j.id">
+          <li><button class="link" @click="$store.console.follow(j)">
+            <span class="pill" :class="{succeeded: 'ok', failed: 'err'}[j.status] || ''" x-text="j.status"></span>
+            <span x-text="j.title"></span> <span class="muted small" x-text="fmt.ago(j.created)"></span></button></li>
+        </template>
+      </ul>
+    </details>
   </aside>
 </main>
 
-<script src="/static/api.js"></script>
-<script>
-const $ = (id) => document.getElementById(id);
-
-async function loadInfo() {
-  const info = await api.get("/api/info");
-  $("version").textContent = "v" + info.version;
-  $("projects-dir").textContent = info.projects_dir;
-  const nav = $("platforms");
-  nav.innerHTML = "";
-  for (const p of info.platforms) {
-    const b = document.createElement("button");
-    b.textContent = p.label + (p.enabled ? "" : " (soon)");
-    b.setAttribute("role", "tab");
-    b.dataset.platform = p.id;
-    b.onclick = () => selectPlatform(p.id);
-    nav.appendChild(b);
-  }
-  selectPlatform("macos");
-}
-
-function selectPlatform(id) {
-  for (const b of $("platforms").children) b.setAttribute("aria-selected", String(b.dataset.platform === id));
-  for (const s of document.querySelectorAll(".platform")) s.hidden = s.id !== "platform-" + id;
-}
-
-async function loadAuth() {
-  const st = await api.get("/api/auth/status");
-  const el = $("auth");
-  if (!st.configured) {
-    el.innerHTML = `<span class="pill warn" title="${escapeHtml(st.error || "")}">Intune not configured</span>`;
-  } else if (st.signed_in) {
-    el.innerHTML = `<span class="pill ok">${escapeHtml(st.account || "app-only")}</span> <button id="signout">Sign out</button>`;
-    $("signout").onclick = async () => { await api.post("/api/auth/signout"); loadAuth(); };
-  } else {
-    el.innerHTML = `<span class="pill">Not signed in</span> <button id="signin" class="primary">Sign in</button>`;
-    $("signin").onclick = signIn;
-    if (st.signin_job) follow(st.signin_job);
-  }
-}
-
-async function signIn() {
-  const job = await api.post("/api/auth/signin");
-  follow(job.id);
-}
-
-function follow(jobId) {
-  $("log").textContent = "";
-  api.followJob(jobId, {
-    log: (e) => appendLog(e.message),
-    progress: (e) => appendLog(`${e.stage} ${Math.round((100 * e.done) / e.total)}%`),
-    device_code: (e) => {
-      const dc = $("devicecode");
-      dc.hidden = false;
-      dc.innerHTML = `Sign in at <a href="${escapeHtml(e.verification_uri)}" target="_blank" rel="noopener">${escapeHtml(e.verification_uri)}</a>
-        with code <code class="code">${escapeHtml(e.user_code)}</code> <button id="copycode">Copy</button>`;
-      $("copycode").onclick = () => navigator.clipboard.writeText(e.user_code);
-    },
-    status: (e) => { appendLog(`[${e.status}]${e.error ? " " + e.error : ""}`); loadJobs(); },
-    end: () => { $("devicecode").hidden = true; loadAuth(); },
-  });
-}
-
-function appendLog(line) {
-  const log = $("log");
-  log.textContent += line + "\n";
-  log.scrollTop = log.scrollHeight;
-}
-
-async function loadJobs() {
-  const jobs = await api.get("/api/jobs");
-  $("jobs").innerHTML = jobs.slice(0, 10).map((j) =>
-    `<li><span class="pill ${j.status === "succeeded" ? "ok" : j.status === "failed" ? "err" : ""}">${j.status}</span> ${escapeHtml(j.title)}</li>`
-  ).join("") || `<li class="muted">No jobs yet</li>`;
-}
-
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-}
-
-loadInfo().then(loadAuth).then(loadJobs).catch((e) => appendLog("error: " + e.message));
-</script>
+<div class="toasts" x-data>
+  <template x-for="t in $store.toast.items" :key="t.id">
+    <div class="toast" :class="t.kind" @click="$store.toast.dismiss(t.id)" x-text="t.message"></div>
+  </template>
+</div>
 </body>
 </html>

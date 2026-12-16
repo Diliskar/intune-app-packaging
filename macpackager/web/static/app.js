@@ -1,0 +1,212 @@
+// App shell: platform tabs, Microsoft sign-in, job console (live log + progress).
+// Platform modules (platform/macos.js, later platform/windows.js) register their own
+// Alpine components and use the shared stores below.
+"use strict";
+
+const fmt = {
+  bytes(n) {
+    if (n == null) return "";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return i === 0 ? `${n} B` : `${n.toFixed(1)} ${units[i]}`;
+  },
+  date(ts) {
+    if (!ts) return "";
+    const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
+    return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  },
+  ago(ts) {
+    if (!ts) return "";
+    const d = typeof ts === "number" ? ts * 1000 : Date.parse(ts);
+    const s = Math.round((Date.now() - d) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+    return fmt.date(ts);
+  },
+  duration(sec) {
+    if (sec == null || !isFinite(sec)) return "";
+    sec = Math.max(0, Math.round(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+  },
+  pct(done, total) { return total ? Math.min(100, Math.round((100 * done) / total)) : 0; },
+};
+
+// Tiny event bus so platform modules can react to finished jobs / sign-in changes.
+const bus = new EventTarget();
+const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail }));
+
+document.addEventListener("alpine:init", () => {
+  // -- sign-in -------------------------------------------------------------------
+  Alpine.store("auth", {
+    loaded: false,
+    configured: true,
+    signedIn: false,
+    account: null,
+    error: null,
+    busy: false,
+
+    async refresh() {
+      try {
+        const st = await api.get("/api/auth/status");
+        const was = this.signedIn;
+        Object.assign(this, { loaded: true, configured: st.configured, signedIn: !!st.signed_in,
+                              account: st.account, error: st.error || null });
+        if (st.signin_job) Alpine.store("console").follow({ id: st.signin_job, title: "Sign in to Microsoft" });
+        if (was !== this.signedIn) emit("auth-changed", this.signedIn);
+      } catch (e) {
+        this.error = e.message;
+      }
+    },
+    async signIn() {
+      this.busy = true;
+      try {
+        const job = await api.post("/api/auth/signin");
+        Alpine.store("console").follow(job);
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+      } finally {
+        this.busy = false;
+      }
+    },
+    async signOut() {
+      await api.post("/api/auth/signout");
+      await this.refresh();
+    },
+  });
+
+  // -- notifications ---------------------------------------------------------------
+  Alpine.store("toast", {
+    items: [],
+    show(message, kind = "info", ms = 5000) {
+      const item = { id: Math.random(), message, kind };
+      this.items.push(item);
+      if (ms) setTimeout(() => this.dismiss(item.id), ms);
+    },
+    error(message) { this.show(message, "err", 9000); },
+    dismiss(id) { this.items = this.items.filter((i) => i.id !== id); },
+  });
+
+  // -- job console ------------------------------------------------------------------
+  Alpine.store("console", {
+    job: null,           // {id, title, kind, project, status, error, result}
+    lines: [],           // {ts, text, level}
+    tasks: [],           // progress bars: {stage, done, total, started, finished}
+    stages: [],          // workflow steps: {name, status, message}
+    deviceCode: null,
+    recent: [],
+    _es: null,
+    maxLines: 3000,
+
+    follow(job) {
+      if (this.job && this.job.id === job.id && this._es) return;
+      if (this._es) this._es.close();
+      Object.assign(this, { job: { ...job }, lines: [], tasks: [], stages: [], deviceCode: null });
+      this._es = api.followJob(job.id, {
+        log: (e) => this._line(e.message, e.level, e.ts),
+        progress: (e) => this._progress(e),
+        stage: (e) => this._stage(e),
+        status: (e) => this._status(e),
+        device_code: (e) => { this.deviceCode = e; },
+        build_result: (e) => this._line(`built ${e.pkg} (${fmt.bytes(e.size)})${e.passthrough ? ", vendor pkg passed through" : ""}`),
+        end: () => {
+          this._es = null;
+          this.deviceCode = null;
+          this.loadRecent();
+          emit("job-finished", this.job);
+          if (this.job.kind === "signin") Alpine.store("auth").refresh();
+        },
+      });
+    },
+    _line(text, level = "info", ts = Date.now() / 1000) {
+      for (const part of String(text ?? "").replace(/\n$/, "").split("\n")) {
+        this.lines.push({ ts, text: part, level });
+      }
+      if (this.lines.length > this.maxLines) this.lines.splice(0, this.lines.length - this.maxLines);
+    },
+    _progress(e) {
+      let t = this.tasks.find((x) => x.stage === e.stage && !x.finished);
+      if (!t) {
+        t = { stage: e.stage, done: 0, total: e.total, started: e.ts, finished: false, rate: 0 };
+        this.tasks.push(t);
+      }
+      t.done = e.done;
+      t.total = e.total;
+      const elapsed = Math.max(e.ts - t.started, 0.001);
+      t.rate = t.done / elapsed;
+      if (t.done >= t.total) { t.finished = true; t.elapsed = elapsed; }
+    },
+    _stage(e) {
+      const s = this.stages.find((x) => x.name === e.stage);
+      if (s) Object.assign(s, { status: e.status, message: e.message });
+      else this.stages.push({ name: e.stage, status: e.status, message: e.message });
+    },
+    _status(e) {
+      if (!this.job) return;
+      this.job.status = e.status;
+      if (e.error) { this.job.error = e.error; this._line(`error: ${e.error}`, "error", e.ts); }
+      if (e.result) this.job.result = e.result;
+      if (e.status === "running") this._line(`▶ ${this.job.title}`, "muted", e.ts);
+      if (e.status === "succeeded") this._line("✓ done", "ok", e.ts);
+      if (e.status === "failed" && this.job.kind !== "signin") Alpine.store("toast").error(`${this.job.title} failed: ${e.error}`);
+    },
+    eta(t) { return t.rate > 0 && !t.finished ? fmt.duration((t.total - t.done) / t.rate) : ""; },
+    get running() { return this.job && (this.job.status === "running" || this.job.status === "queued"); },
+    async loadRecent() {
+      try { this.recent = (await api.get("/api/jobs")).slice(0, 15); } catch { /* ignore */ }
+    },
+    async resumeActive() {
+      await this.loadRecent();
+      const active = this.recent.find((j) => j.status === "running" || j.status === "queued");
+      if (active) this.follow(active);
+    },
+    copyCode() {
+      if (this.deviceCode) navigator.clipboard.writeText(this.deviceCode.user_code);
+      Alpine.store("toast").show("Code copied");
+    },
+  });
+});
+
+// Root component: info + platform tabs.
+function appShell() {
+  return {
+    info: null,
+    platform: "macos",
+    async init() {
+      try {
+        this.info = await api.get("/api/info");
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+      }
+      try {
+        const saved = localStorage.getItem("macpkg.platform");
+        if (saved && this.info?.platforms.some((p) => p.id === saved)) this.platform = saved;
+      } catch { /* storage unavailable */ }
+      await Alpine.store("auth").refresh();
+      await Alpine.store("console").resumeActive();
+      setInterval(() => Alpine.store("auth").refresh(), 5 * 60 * 1000);
+    },
+    select(id) {
+      this.platform = id;
+      try { localStorage.setItem("macpkg.platform", id); } catch { /* ignore */ }
+    },
+  };
+}
+
+// Job console component (log auto-scroll).
+function jobConsole() {
+  return {
+    follow: true,
+    init() {
+      this.$watch("$store.console.lines.length", () => this.$nextTick(() => {
+        if (this.follow) this.$refs.log.scrollTop = this.$refs.log.scrollHeight;
+      }));
+    },
+    onScroll() {
+      const el = this.$refs.log;
+      this.follow = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    },
+  };
+}

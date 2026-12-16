@@ -58,9 +58,12 @@ def sse_events(client, path, headers=None):
     return events
 
 
-@unittest.skipIf(TestClient is None, "web extras not installed (pip install -e '.[web,dev]')")
-class WebTest(unittest.TestCase):
+class WebBase(unittest.TestCase):
+    """App with a fake Microsoft sign-in and an authenticated client (no tests of its own)."""
+
     def setUp(self):
+        if TestClient is None:
+            self.skipTest("web dependencies not installed (uv sync)")
         from macpackager.web.app import create_app
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -85,9 +88,10 @@ class WebTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def fresh_client(self):
-        c = TestClient(self.app, base_url=BASE)
-        return c
+        return TestClient(self.app, base_url=BASE)
 
+
+class WebTest(WebBase):
     # -- security ------------------------------------------------------------------
     def test_session_cookie_required(self):
         c = self.fresh_client()
@@ -243,3 +247,189 @@ class WebTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GROUP = "4e8fe112-6d0c-43b4-86fe-fdb8030a37f4"
+
+
+def make_project(root: Path, name: str, app_id: str = "", extra: str = "") -> Path:
+    d = root / name
+    (d / "files").mkdir(parents=True)
+    (d / "scripts").mkdir()
+    (d / "src.pkg").write_bytes(b"fake vendor pkg")
+    (d / "files" / "pref.plist").write_text("<plist/>")
+    (d / "scripts" / "intune-post.sh").write_text("#!/bin/sh\necho hi\n")
+    (d / "recipe.yaml").write_text(f"""\
+name: {name.title()}
+source: src.pkg
+identifier: com.example.pkg.{name}
+files:
+  - src: files/pref.plist
+    dest: /Library/Preferences/pref.plist
+    mode: "0644"
+intune:
+  displayName: {name.title()} App
+  publisher: Example
+  description: test
+  {"appId: " + app_id if app_id else ""}
+  postInstallScript: scripts/intune-post.sh
+  assignments:
+    - intent: required
+      group: "{GROUP}"
+{extra}""")
+    return d
+
+
+class FakeGraph:
+    def __init__(self):
+        self.calls = []
+        self.committed = False
+        self.token_provider = lambda: "token"
+
+    def post(self, path, body):
+        self.calls.append(("POST", path))
+        if path.endswith("/files"):
+            return {"id": "f1"}
+        if path.endswith("/commit"):
+            self.committed = True
+        if path.endswith("/contentVersions"):
+            return {"id": "1"}
+        if path.endswith("/deviceAppManagement/mobileApps"):
+            return {"id": "11111111-2222-3333-4444-555555555555"}
+        return None
+
+    def patch(self, path, body):
+        self.calls.append(("PATCH", path))
+
+    def get(self, path, headers=None):
+        if "/files/" in path:
+            return {"uploadState": "commitFileSuccess" if self.committed else "azureStorageUriRequestSuccess",
+                    "azureStorageUri": "https://blob/x?sas=1"}
+        return {"id": path.rsplit("/", 1)[-1], "displayName": "Demo App", "primaryBundleVersion": "2.0.6",
+                "publishingState": "published", "secret": "not exposed"}
+
+
+class MacosApiTest(WebBase):
+    def setUp(self):
+        super().setUp()
+        self.projects = self.tmp / "projects"
+        self.projects.mkdir()
+        make_project(self.projects, "demo")
+        make_project(self.projects, "broken", extra="bogus: [\n")
+        (self.projects / "not-a-project").mkdir()
+
+    def fake_build(self, project, out_dir, keep_workdir=False, sign_identity=None):
+        from macpackager.builder import BuildResult
+        from macpackager.sources import BundleInfo
+        out_dir.mkdir(parents=True, exist_ok=True)
+        pkg = out_dir / f"{project.name}-2.0.6.pkg"
+        pkg.write_bytes(b"x" * 2048)
+        return BuildResult(pkg, "2.0.6", [BundleInfo("com.example.demo", "2.0.6", "/Applications/Demo.app")],
+                           project.identifier, components=["c.pkg"])
+
+    def test_list_and_detail(self):
+        items = self.client.get("/api/macos/projects").json()
+        self.assertEqual([i["name"] for i in items], ["broken", "demo"])
+        broken, demo = items
+        self.assertEqual(broken["status"], "error")
+        self.assertIn("invalid recipe", broken["message"])
+        self.assertEqual((demo["status"], demo["display_name"], demo["app_id"]), ("new", "Demo App", None))
+
+        d = self.client.get("/api/macos/projects/demo").json()
+        self.assertEqual(d["recipe"]["intune"]["assignments"][0]["group"], GROUP)
+        self.assertEqual(d["source"]["kind"], "pkg")
+        self.assertEqual(d["files"][0]["mode"], "0644")
+        self.assertEqual(d["files"][0]["rel"], "files/pref.plist")
+        self.assertEqual(d["scripts"]["intune_post"]["rel"], "scripts/intune-post.sh")
+        self.assertIsNone(d["scripts"]["preinstall"])
+        self.assertEqual(d["signing"]["identity"], None)
+        self.assertIn("name: Demo", d["yaml"])
+        self.assertIsNotNone(self.client.get("/api/macos/projects/broken").json()["error"])
+
+        s = self.client.get("/api/macos/projects/demo/scripts/intune_post").json()
+        self.assertIn("echo hi", s["content"])
+        self.assertEqual(self.client.get("/api/macos/projects/demo/scripts/preinstall").status_code, 404)
+        self.assertEqual(self.client.get("/api/macos/projects/demo/icon").status_code, 404)
+
+    def test_project_names_are_confined(self):
+        self.assertEqual(self.client.get("/api/macos/projects/%2E%2E").status_code, 400)
+        self.assertEqual(self.client.get("/api/macos/projects/.hidden").status_code, 400)
+        self.assertEqual(self.client.get("/api/macos/projects/not-a-project").status_code, 404)
+        self.assertEqual(self.client.get("/api/macos/projects/nope").status_code, 404)
+
+    def test_build_job(self):
+        from macpackager import workflow
+        with mock.patch.object(workflow, "build", side_effect=self.fake_build):
+            job = self.client.post("/api/macos/projects/demo/build", headers=H, json={"sign": False}).json()
+            events = sse_events(self.client, f"/api/jobs/{job['id']}/events")
+        self.assertEqual(events[-2][1]["status"], "succeeded")
+        result = events[-2][1]["result"]
+        self.assertEqual((result["pkg"], result["version"], result["size"]), ("Demo-2.0.6.pkg", "2.0.6", 2048))
+        stages = [(e["stage"], e["status"]) for k, e in events if k == "stage"]
+        self.assertEqual(stages, [("build", "start"), ("build", "done")])
+        d = self.client.get("/api/macos/projects/demo").json()
+        self.assertEqual(d["dist"][0]["name"], "Demo-2.0.6.pkg")
+        self.assertEqual(self.client.post("/api/macos/projects/broken/build", headers=H).status_code, 400)
+
+    def test_publish_job_creates_app_and_saves_app_id(self):
+        from macpackager import workflow
+        from macpackager.intune import content
+        graph = FakeGraph()
+        ctx = self.app.state.ctx
+        with mock.patch.object(workflow, "build", side_effect=self.fake_build), \
+                mock.patch.object(ctx.auth, "graph", return_value=graph), \
+                mock.patch.object(content.time, "sleep", lambda s: None), \
+                mock.patch.object(content.requests, "put", return_value=mock.Mock(ok=True)):
+            job = self.client.post("/api/macos/projects/demo/publish", headers=H, json={}).json()
+            events = sse_events(self.client, f"/api/jobs/{job['id']}/events")
+        status = events[-2][1]
+        self.assertEqual(status["status"], "succeeded", status)
+        new_id = "11111111-2222-3333-4444-555555555555"
+        self.assertEqual((status["result"]["app_id"], status["result"]["created"]), (new_id, True))
+        self.assertTrue(status["result"]["app_id_saved"])
+        self.assertIn(new_id, status["result"]["portal_url"])
+        kinds = [k for k, _ in events]
+        self.assertIn("build_result", kinds)
+        self.assertEqual({e["stage"] for k, e in events if k == "progress"}, {"encrypting", "uploading"})
+
+        demo = [i for i in self.client.get("/api/macos/projects").json() if i["name"] == "demo"][0]
+        self.assertEqual((demo["status"], demo["app_id"], demo["version"]), ("published", new_id, "2.0.6"))
+
+        # change a payload file -> "changed"
+        (self.projects / "demo" / "files" / "pref.plist").write_text("<plist>new</plist>")
+        demo = [i for i in self.client.get("/api/macos/projects").json() if i["name"] == "demo"][0]
+        self.assertEqual(demo["status"], "changed")
+
+        with mock.patch.object(ctx.auth, "graph", return_value=graph):
+            app = self.client.get("/api/macos/projects/demo/intune").json()
+        self.assertEqual((app["id"], app["primaryBundleVersion"]), (new_id, "2.0.6"))
+        self.assertNotIn("secret", app)
+
+    def test_one_job_per_project(self):
+        import threading
+        from macpackager import workflow
+        gate = threading.Event()
+
+        def slow_build(*a, **kw):
+            gate.wait(5)
+            return self.fake_build(*a, **kw)
+
+        with mock.patch.object(workflow, "build", side_effect=slow_build):
+            first = self.client.post("/api/macos/projects/demo/build", headers=H).json()
+            r = self.client.post("/api/macos/projects/demo/build", headers=H)
+            self.assertEqual(r.status_code, 409)
+            listed = [i for i in self.client.get("/api/macos/projects").json() if i["name"] == "demo"][0]
+            self.assertEqual(listed["active_job"]["id"], first["id"])
+            gate.set()
+            self.assertTrue(self.app.state.ctx.jobs.get(first["id"]).wait(5))
+
+    def test_publish_requires_auth_config(self):
+        from macpackager.web.app import create_app
+
+        def broken(on_device_code):
+            raise PackagingError("set MACPKG_TENANT_ID and MACPKG_CLIENT_ID (see README)")
+
+        app = create_app(self.projects, TOKEN, provider_factory=broken)
+        with TestClient(app, base_url=BASE) as c:
+            c.cookies.set("macpkg_session", TOKEN)
+            self.assertEqual(c.post("/api/macos/projects/demo/publish", headers=H, json={}).status_code, 503)

@@ -12,7 +12,7 @@ from .builder import BuildResult, build
 from .config import load_config, resolve_signing_identity
 from .events import ProgressLike, as_reporter
 from .project import Project
-from .state import load_state, package_fingerprint, save_state
+from .state import load_state, package_fingerprint, package_fingerprint_cached, save_state
 from .util import PackagingError
 
 
@@ -49,13 +49,19 @@ def build_project(project: Project, progress: ProgressLike = None, sign: Optiona
     return result
 
 
-def needs_upload(project: Project, sign: Optional[bool] = None) -> bool:
-    """False when the package inputs are unchanged since the last upload to the same app."""
+def needs_upload(project: Project, sign: Optional[bool] = None, cached: bool = False) -> bool:
+    """False when the package inputs are unchanged since the last upload to the same app.
+
+    cached: reuse fingerprints while input files keep their size/mtime (for the web UI's
+    frequent status checks); publishing itself always hashes.
+    """
     if not project.intune or not project.intune.app_id:
         return True
     state = load_state(project)
-    return not (state.get("app_id") == project.intune.app_id
-                and state.get("fingerprint") == package_fingerprint(project, signing_identity(project, sign)))
+    if state.get("app_id") != project.intune.app_id:
+        return True
+    fingerprint = package_fingerprint_cached if cached else package_fingerprint
+    return state.get("fingerprint") != fingerprint(project, signing_identity(project, sign))
 
 
 def publish_project(project: Project, graph, progress: ProgressLike = None, sign: Optional[bool] = None,
