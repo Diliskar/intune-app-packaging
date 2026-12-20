@@ -7,6 +7,7 @@
   macpackager upload <project> <pkg>         upload an already built pkg
   macpackager apps                           list macOS PKG apps in Intune
   macpackager import <app> <project-dir>     make a project from an app that is in Intune
+  macpackager update <project> <installer>   give a project a new installer version
   macpackager groups <search>                find Entra ID groups for assignments
   macpackager config show|signing|prefix|intune|projects-dir   global settings
   macpackager ui [--port 8765]               local web UI
@@ -157,6 +158,25 @@ def cmd_import(args) -> None:
           f"            or point 'source:' in the recipe at it, then 'publish'.")
 
 
+def cmd_update(args) -> None:
+    from .scaffold import inspect_installer
+    from .update import apply_update, check_update
+    project = load_project(Path(args.project))
+    installer = Path(args.installer).expanduser().resolve()
+    contents = inspect_installer(installer)["contents"]
+    check = check_update(project, contents, installer.name)
+    place = {"intune": "in Intune", "installer": "in the project"}.get(check.current_from, "so far")
+    print(f"{place + ':':<12}{check.current_version or 'unknown'}"
+          f"{' (' + check.current_bundle_id + ')' if check.current_bundle_id else ''}")
+    print(f"{'new:':<12}{check.new_version or 'unknown'}"
+          f"{' (' + check.new_bundle_id + ')' if check.new_bundle_id else ''}, {check.relation}")
+    for warning in check.warnings:
+        print(f"warning:    {warning}")
+    project = apply_update(project, installer, copy=args.copy, contents=contents, remove_old=args.remove_old)
+    print(f"installer:  {project.source}")
+    print(f"next:       macpackager publish {args.project}   (--dry-run shows what would change in Intune)")
+
+
 def cmd_groups(args) -> None:
     from .intune.content import search_groups
     groups = search_groups(_graph(), args.query)
@@ -302,6 +322,14 @@ def main(argv=None) -> int:
     s.add_argument("--identifier", help="package identifier (default: <prefix>.<name>)")
     s.add_argument("--prefix", help="package identifier prefix (default: `config prefix`, else com.example.pkg)")
     s.set_defaults(func=cmd_import)
+
+    s = sub.add_parser("update", help="give a project a new installer (the next publish uploads it to the same app)")
+    s.add_argument("project", help="project dir or recipe.yaml")
+    s.add_argument("installer", help="the new .dmg, .pkg or .app")
+    s.add_argument("--copy", action="store_true", help="copy the installer into the project's source/ folder")
+    s.add_argument("--remove-old", action="store_true",
+                   help="delete the previous installer, if it is inside the project folder")
+    s.set_defaults(func=cmd_update)
 
     s = sub.add_parser("groups", help="search Entra ID groups by display name")
     s.add_argument("query")

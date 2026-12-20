@@ -323,6 +323,13 @@ input.invalid { border-color: var(--err); }
 .detected { margin-bottom: 10px; }
 .wizard-details { grid-template-columns: minmax(280px, 1fr) minmax(320px, 2fr); }
 @media (max-width: 900px) { .wizard-details { grid-template-columns: minmax(0, 1fr); } }
+.update-details { grid-template-columns: minmax(340px, 1fr) minmax(320px, 1fr); }
+@media (max-width: 900px) { .update-details { grid-template-columns: minmax(0, 1fr); } }
+.update-versions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
+.update-version { font-size: 22px; font-weight: 650; line-height: 1.2; }
+.update-arrow { font-size: 22px; color: var(--muted); }
+.update-warnings { margin: 12px 0 0; }
+.field.check.update-option { padding-top: 0; }
 .settings { width: min(560px, 100%); }
 .settings-body { padding: 14px; max-width: none; overflow-y: auto; }
 .settings-body h4 { margin: 6px 0 0; }

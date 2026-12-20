@@ -60,6 +60,8 @@ function macosView() {
     wizard: null,           // {step: source|inspect|details, ...}
     // import from Intune (phase 2)
     importer: null,         // {step: apps|app, apps, filter, app (preview), form, ...}
+    // Update…: a new installer for the open project (phase 2)
+    updater: null,          // {step: source|inspect|compare, info, check, copy_source, remove_old, ...}
 
     async init() {
       await this.loadProjects();
@@ -91,6 +93,7 @@ function macosView() {
 
     // Settings switched to another projects folder: nothing on screen belongs to it.
     async onProjectsDirChanged() {
+      this.cancelUpdate();
       Object.assign(this, { editing: false, wizard: null, importer: null, selected: null, detail: null, detailError: null,
                             script: null, intune: null, intuneError: null, projects: [], loading: true });
       await this.loadProjects();
@@ -114,6 +117,7 @@ function macosView() {
       this.editing = false;
       this.wizard = null;
       this.importer = null;
+      this.cancelUpdate();
       this.selected = name;
       this.script = null;
       this.showYaml = false;
@@ -160,8 +164,8 @@ function macosView() {
     },
 
     // -- derived ---------------------------------------------------------------------
-    // The wizard or the import has the content area: the open project is not shown.
-    get flow() { return !!(this.wizard || this.importer); },
+    // The wizard, the import or an update has the content area: the open project is not shown.
+    get flow() { return !!(this.wizard || this.importer || this.updater); },
     get recipe() { return this.detail?.recipe || {}; },
     get intuneCfg() { return this.recipe.intune || {}; },
     get assignments() { return this.intuneCfg.assignments || []; },
@@ -356,6 +360,7 @@ function macosView() {
       this.editing = false;
       this.draft = null;
       this.importer = null;
+      this.cancelUpdate();
       this.wizard = { step: "source", error: null, upload: null, info: null, form: null,
                       folderTouched: false, identifierTouched: false, displayTouched: false, creating: false, dropActive: false };
     },
@@ -363,59 +368,71 @@ function macosView() {
       if (this.wizard?._es) this.wizard._es.close();
       this.wizard = null;
     },
-    async wizardChoose() {
+    wizardChoose() { return this.flowChoose("wizard"); },
+    wizardPickUpload() { return this.flowPickUpload("wizard"); },
+    wizardDrop(ev) { return this.flowDrop("wizard", ev); },
+
+    // Choosing and inspecting an installer: the first steps of the wizard and of Update….
+    // `key` names the flow's state ("wizard" or "updater"): step source -> inspect -> flowDetected().
+    async flowChoose(key) {
       const path = await Alpine.store("picker").open({ title: "Choose the installer (.dmg, .pkg or .app)", accept: "installer" });
-      if (path) await this.wizardInspect({ path }, path);
+      if (path && this[key]) await this.flowInspect(key, { path }, path);
     },
-    async wizardPickUpload() {
+    async flowPickUpload(key) {
       const [file] = await this.pickFiles(".dmg,.pkg,.mpkg");
-      if (file) await this.wizardUpload(file);
+      if (file && this[key]) await this.flowUpload(key, file);
     },
-    wizardDrop(ev) {
-      this.wizard.dropActive = false;
+    flowDrop(key, ev) {
+      this[key].dropActive = false;
       const file = ev.dataTransfer?.files?.[0];
-      if (file) this.wizardUpload(file);
+      if (file) this.flowUpload(key, file);
     },
-    async wizardUpload(file) {
-      const w = this.wizard;
+    async flowUpload(key, file) {
+      const w = this[key];
       w.error = null;
       w.upload = { name: file.name, loaded: 0, total: file.size };
       try {
         const r = await api.upload("/api/macos/incoming", file, (loaded, total) => {
-          this.wizard.upload.loaded = loaded;   // through the reactive proxy (see HANDOVER: Alpine pitfalls)
-          this.wizard.upload.total = total;
+          if (this[key] !== w) return;
+          this[key].upload.loaded = loaded;   // through the reactive proxy (see HANDOVER: Alpine pitfalls)
+          this[key].upload.total = total;
         });
-        if (!this.wizard) return;
-        this.wizard.upload = null;
-        await this.wizardInspect({ incoming_id: r.id }, null);
+        if (this[key] !== w) return;
+        this[key].upload = null;
+        await this.flowInspect(key, { incoming_id: r.id }, null);
       } catch (e) {
-        if (this.wizard) Object.assign(this.wizard, { upload: null, error: e.message });
+        if (this[key] === w) Object.assign(this[key], { upload: null, error: e.message });
       }
     },
-    async wizardInspect(body, path) {
-      const w = this.wizard;
+    async flowInspect(key, body, path) {
+      const w = this[key];
       w.error = null;
       try {
         const job = await api.post("/api/macos/inspect", body);
         Alpine.store("console").follow(job);
+        if (w._es) w._es.close();           // an earlier inspection of this flow: its answer is not wanted any more
         Object.assign(w, { step: "inspect", path, jobId: job.id });
+        const mine = () => this[key] && this[key].jobId === job.id;
         // Own subscription: the console may switch to another job meanwhile.
         w._es = api.followJob(job.id, {
           status: (e) => {
-            if (!this.wizard || this.wizard.jobId !== job.id) return;
-            if (e.status === "succeeded") this.wizardDetected(e.result);
-            if (e.status === "failed") Object.assign(this.wizard, { step: "source", error: e.error });
+            if (!mine()) return;
+            if (e.status === "succeeded") this.flowDetected(key, e.result);
+            if (e.status === "failed") Object.assign(this[key], { step: "source", error: e.error });
           },
           end: () => {},
           error: (closed) => {      // the server went away for good: don't leave the spinner turning
-            if (closed && this.wizard && this.wizard.jobId === job.id && this.wizard.step === "inspect") {
-              Object.assign(this.wizard, { step: "source", error: "The connection to the server was lost while inspecting. Choose the installer again." });
+            if (closed && mine() && this[key].step === "inspect") {
+              Object.assign(this[key], { step: "source", error: "The connection to the server was lost while inspecting. Choose the installer again." });
             }
           },
         });
       } catch (e) {
         w.error = e.message;
       }
+    },
+    flowDetected(key, info) {
+      return key === "wizard" ? this.wizardDetected(info) : this.updateDetected(info);
     },
     wizardDetected(info) {
       const s = info.suggested;
@@ -477,6 +494,7 @@ function macosView() {
       this.editing = false;
       this.draft = null;
       this.cancelWizard();
+      this.cancelUpdate();
       this.importer = { step: "apps", apps: [], loaded: false, loading: false, error: null, filter: "", opening: null,
                         app: null, form: null, folderTouched: false, identifierTouched: false, creating: false };
       await this.importLoadApps();
@@ -561,6 +579,81 @@ function macosView() {
       } catch (e) {
         Alpine.store("toast").error(e.message);
         if (this.importer === im) im.creating = false;
+      }
+    },
+
+    // -- Update…: a new installer for the open project (phase 2) -----------------------------
+    // source: choose or drop it -> inspect -> compare: its version against what is in Intune ->
+    // the recipe points at it -> the Publish preview opens.
+    startUpdate() {
+      if (!this.detail || this.busy) return;
+      if (this.editing && this.dirty && !confirm("Discard unsaved changes?")) return;
+      this.editing = false;
+      this.draft = null;
+      this.cancelWizard();
+      this.importer = null;
+      this.cancelUpdate();
+      this.updater = { step: "source", project: this.selected, error: null, upload: null, info: null, check: null,
+                       copy_source: false, remove_old: false, applying: false, dropActive: false };
+    },
+    cancelUpdate() {
+      if (this.updater?._es) this.updater._es.close();
+      this.updater = null;
+    },
+    updateBack() { Object.assign(this.updater, { step: "source", info: null, check: null, error: null }); },
+    async updateDetected(info) {
+      const u = this.updater;
+      try {
+        const check = await api.post(`/api/macos/projects/${encodeURIComponent(u.project)}/update?dry_run=true`,
+          { incoming_id: info.incoming_id });
+        if (this.updater !== u) return;
+        Object.assign(u, { step: "compare", info, check, copy_source: !!check.copy_default, remove_old: false });
+      } catch (e) {
+        if (this.updater === u) Object.assign(u, { step: "source", error: e.message });
+      }
+    },
+    // The comparison in words.
+    get updateRelation() {
+      return { newer: { label: "newer", cls: "ok" }, same: { label: "same version", cls: "warn" },
+               older: { label: "older", cls: "warn" }, unknown: { label: "version not comparable", cls: "" },
+             }[this.updater?.check?.relation] || { label: "", cls: "" };
+    },
+    get updateCurrentLabel() {
+      return { intune: "In Intune now", installer: "In the project now" }[this.updater?.check?.current_from] || "So far";
+    },
+    // The previous installer can be deleted when it is a file of its own inside the project folder.
+    get updateCanRemoveOld() {
+      const c = this.updater?.check;
+      if (!c || !c.old_source.exists || !c.old_source.rel) return false;
+      const stays = c.uploaded || this.updater.copy_source ? `source/${c.installer}` : null;
+      return c.old_source.rel !== stays;
+    },
+    // What comes along unchanged, so nobody has to wonder.
+    get updateKept() {
+      const d = this.detail;
+      if (!d) return "";
+      const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+      const scripts = Object.values(d.scripts || {}).filter(Boolean).length;
+      return [count((d.files || []).length, "added file"), count(scripts, "script"),
+              count(this.assignments.length, "assignment"), "the Intune details"].join(", ");
+    },
+    async updateApply() {
+      const u = this.updater;
+      u.applying = true;
+      try {
+        const detail = await api.post(`/api/macos/projects/${encodeURIComponent(u.project)}/update`,
+          { incoming_id: u.info.incoming_id, copy_source: !u.check.uploaded && u.copy_source,
+            remove_old: this.updateCanRemoveOld && u.remove_old });
+        if (this.updater !== u) return;
+        this.updater = null;
+        Object.assign(this, { detail, detailError: null, iconBust: Date.now(), script: null, showYaml: false });
+        this.loadProjects();
+        this.loadLive();
+        Alpine.store("toast").show(`${detail.source.name} is the installer now. Nothing has been changed in Intune yet.`, "ok", 7000);
+        if (detail.app_id && Alpine.store("auth").configured) await this.publish();   // straight on to the preview
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+        if (this.updater === u) u.applying = false;
       }
     },
 

@@ -196,5 +196,11 @@ class Page:
     def tree(self, root=".editor .tree"):
         return self.js("[...document.querySelectorAll(%s + ' .tree-row')].map(r => ' '.repeat(Math.max(0, (parseInt(r.style.paddingLeft || 0) - 8) / 9)) + (r.classList.contains('selected') ? '>' : '') + r.innerText.replace(/\\n/g, ' ')).join('\\n')" % json.dumps(root))
 
+    def dismiss_toasts(self):
+        """Click every toast away. Two stacked toasts reach down over the project's buttons,
+        and a click there then hits the toast, not the button."""
+        self.js("document.querySelectorAll('.toast').forEach((t) => t.click())")
+        self.pump(0.2)
+
     def toasts(self):
         return self.js("[...document.querySelectorAll('.toast')].map(t => t.className.replace('toast', '').trim() + ': ' + t.innerText)")

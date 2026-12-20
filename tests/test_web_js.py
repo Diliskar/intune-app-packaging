@@ -693,6 +693,179 @@ class ImportViewTest(unittest.TestCase):
         self.assertEqual((r["wizard"], r["apps"]), (None, 2))
 
 
+@unittest.skipUnless(JSC.exists(), "JavaScriptCore (jsc) not available")
+class UpdateViewTest(unittest.TestCase):
+    """Update…: a new installer for the open project (and the installer steps it shares with the wizard)."""
+
+    DETAIL = {**MacosViewTest.DETAIL, "app_id": "a1", "state": {"version": "1.0"},
+              "source": {"name": "Demo-1.0.pkg", "exists": True}, "files": [{"dest": "/Library/x"}],
+              "scripts": {"preinstall": None, "postinstall": {"rel": "scripts/postinstall.sh"}, "intune_pre": None, "intune_post": None}}
+    run_js = MacosViewTest.run_js
+
+    SETUP = """
+  const follows = [], closed = [];
+  api.followJob = (id, handlers) => { follows.push({ id, handlers }); return { close() { closed.push(id); } }; };
+  let picked = "/Users/a/Downloads/Demo-1.1.pkg";
+  stores.picker.open = async () => picked;
+  const INFO = { incoming_id: "0123456789abcdef", uploaded: false, source: "/Users/a/Downloads/Demo-1.1.pkg", apps: [{ bundle_id: "com.x.demo", version: "1.1" }],
+                 suggested: { name: "Demo", folder: "demo", identifier: "com.x.pkg.demo", publisher: "X" } };
+  const check = (over) => ({ installer: "Demo-1.1.pkg", kind: "pkg", inner: "Demo-1.1.pkg", new_version: "1.1", new_bundle_id: "com.x.demo",
+    current_version: "1.0", current_bundle_id: "com.x.demo", current_from: "intune", current_source: "Demo-1.0.pkg", relation: "newer",
+    version_pinned: null, warnings: [], uploaded: false, source: "/Users/a/Downloads/Demo-1.1.pkg", icon_url: null, copy_default: true,
+    replaces: false, old_source: { name: "Demo-1.0.pkg", exists: true, rel: "source/Demo-1.0.pkg" }, ...over });
+  let checkAnswer = check({}), applyAnswer = null, inspectAnswer = null;
+  api.post = async (url, body) => {
+    posts.push([url, body]);
+    if (url === "/api/macos/inspect") { if (inspectAnswer instanceof Error) throw inspectAnswer; return { id: "insp" + posts.length, kind: "inspect" }; }
+    if (url.endsWith("/update?dry_run=true")) { if (checkAnswer instanceof Error) throw checkAnswer; return JSON.parse(JSON.stringify(checkAnswer)); }
+    if (url.endsWith("/update")) {
+      if (applyAnswer instanceof Error) throw applyAnswer;
+      return { ...JSON.parse(JSON.stringify(server)), source: { name: "Demo-1.1.pkg", exists: true }, status: "changed" };
+    }
+    return { id: "job1", kind: "publish", project: "demo", status: "queued" };
+  };
+  view.loadLive = () => {};
+  view.loadProjects = async () => {};
+  const detected = async (result) => { follows[follows.length - 1].handlers.status({ status: "succeeded", result: result || INFO }); await settle(); };
+"""
+
+    def test_choose_compare_and_use(self):
+        r = self.run_js(self.SETUP + """
+  planAnswer = plan({ action: "upload", uploads: true, version_new: "1.1" });
+  view.startUpdate();
+  const started = { step: view.updater.step, flow: view.flow, project: view.updater.project };
+  await view.flowChoose("updater");
+  const inspecting = { step: view.updater.step, path: view.updater.path, followed: [...followed] };
+  await detected();
+  const u = view.updater;
+  const compare = { step: u.step, relation: view.updateRelation, label: view.updateCurrentLabel, kept: view.updateKept,
+                    copy: u.copy_source, canRemove: view.updateCanRemoveOld };
+  u.remove_old = true;
+  await view.updateApply();
+  return { started, inspecting, compare, posts: posts.map((p) => [p[0], p[1]]), updater: view.updater, flow: view.flow,
+           source: view.detail.source.name, toasts: toasts(), preview: view.planView && view.planHeadline, published: published() };
+""")
+        self.assertEqual(r["started"], {"step": "source", "flow": True, "project": "demo"})
+        self.assertEqual(r["inspecting"], {"step": "inspect", "path": "/Users/a/Downloads/Demo-1.1.pkg", "followed": ["insp1"]})
+        self.assertEqual(r["compare"], {
+            "step": "compare", "relation": {"label": "newer", "cls": "ok"}, "label": "In Intune now",
+            "kept": "1 added file, 1 script, 2 assignments, the Intune details", "copy": True, "canRemove": True})
+        self.assertEqual(r["posts"], [
+            ["/api/macos/inspect", {"path": "/Users/a/Downloads/Demo-1.1.pkg"}],
+            ["/api/macos/projects/demo/update?dry_run=true", {"incoming_id": "0123456789abcdef"}],
+            ["/api/macos/projects/demo/update", {"incoming_id": "0123456789abcdef", "copy_source": True, "remove_old": True}]])
+        self.assertEqual((r["updater"], r["flow"], r["source"]), (None, False, "Demo-1.1.pkg"))
+        self.assertEqual(r["toasts"], [["ok", "Demo-1.1.pkg is the installer now. Nothing has been changed in Intune yet."]])
+        # straight on to the Publish preview; nothing is published without a second click
+        self.assertEqual((r["preview"], r["published"]), ("A new package is built and uploaded to “Demo” in Intune.", 0))
+
+    def test_options(self):
+        r = self.run_js(self.SETUP + """
+  const options = async (over, set) => {
+    checkAnswer = check(over);
+    view.startUpdate();
+    await view.flowChoose("updater");
+    await detected();
+    Object.assign(view.updater, set || {});
+    const seen = { copy: view.updater.copy_source, canRemove: view.updateCanRemoveOld, relation: view.updateRelation.label, label: view.updateCurrentLabel };
+    posts.length = 0;
+    await view.updateApply();
+    view.planView = null;
+    return { ...seen, sent: posts[0][1] };
+  };
+  return {
+    upload: await options({ uploaded: true, copy_default: false, installer: "New.pkg" }, { copy_source: true, remove_old: true }),
+    sameName: await options({ uploaded: true, installer: "Demo-1.0.pkg", relation: "same" }, { remove_old: true }),
+    referenced: await options({ copy_default: false, relation: "older", current_from: "installer" }, { remove_old: true }),
+    oldOutside: await options({ relation: "unknown", current_from: null, old_source: { name: "Demo-1.0.pkg", exists: true, rel: null } }, { remove_old: true }),
+    oldGone: await options({ old_source: { name: "Demo-1.0.pkg", exists: false, rel: "source/Demo-1.0.pkg" } }, { remove_old: true }),
+  };
+""")
+        body = lambda **kw: {"incoming_id": "0123456789abcdef", **kw}        # noqa: E731
+        self.assertEqual(r["upload"], {"copy": True, "canRemove": True, "relation": "newer", "label": "In Intune now",
+                                       "sent": body(copy_source=False, remove_old=True)})      # an upload is moved, not copied
+        self.assertEqual(r["sameName"], {"copy": True, "canRemove": False, "relation": "same version", "label": "In Intune now",
+                                         "sent": body(copy_source=False, remove_old=False)})   # it is replaced, not deleted
+        self.assertEqual(r["referenced"], {"copy": False, "canRemove": True, "relation": "older", "label": "In the project now",
+                                           "sent": body(copy_source=False, remove_old=True)})
+        self.assertEqual(r["oldOutside"], {"copy": True, "canRemove": False, "relation": "version not comparable", "label": "So far",
+                                           "sent": body(copy_source=True, remove_old=False)})
+        self.assertEqual(r["oldGone"]["canRemove"], False)
+
+    def test_failures_and_cancel(self):
+        r = self.run_js(self.SETUP + """
+  view.startUpdate();
+  await view.flowChoose("updater");
+  follows[0].handlers.status({ status: "failed", error: "no .app or .pkg found" });
+  const failed = { step: view.updater.step, error: view.updater.error };
+  checkAnswer = new Error("the installer has not been inspected yet");
+  await view.flowChoose("updater");
+  await detected();
+  const refused = { step: view.updater.step, error: view.updater.error };
+  checkAnswer = check({ warnings: ["this installer (0.9) is older"] });
+  await view.flowChoose("updater");
+  await detected();
+  applyAnswer = new Error("'demo' already has a build job");
+  await view.updateApply();
+  const busy = { step: view.updater.step, applying: view.updater.applying, toasts: toasts(), warnings: view.updater.check.warnings };
+  view.updateBack();
+  const back = { step: view.updater.step, check: view.updater.check };
+  // cancelled while the inspection runs: its late answer opens nothing
+  await view.flowChoose("updater");
+  view.cancelUpdate();
+  const before = posts.length;
+  await detected();
+  const cancelled = { updater: view.updater, closed: closed.length, posts: posts.length - before };
+  // the stream breaks for good while inspecting
+  view.startUpdate();
+  await view.flowChoose("updater");
+  follows[follows.length - 1].handlers.error(true);
+  const lost = { step: view.updater.step, error: view.updater.error };
+  // another flow takes over
+  view.newPackage();
+  const wizard = { updater: view.updater, wizard: view.wizard.step };
+  // not while the project has a job, and the picker cancelled
+  view.cancelWizard();
+  view.detail.active_job = { id: "j" };
+  view.startUpdate();
+  const whileBusy = view.updater;
+  view.detail.active_job = null;
+  view.startUpdate();
+  picked = null;
+  const n = posts.length;
+  await view.flowChoose("updater");
+  return { failed, refused, busy, back, cancelled, lost, wizard, whileBusy, nothingPicked: [view.updater.step, posts.length - n] };
+""")
+        self.assertEqual(r["failed"], {"step": "source", "error": "no .app or .pkg found"})
+        self.assertEqual(r["refused"], {"step": "source", "error": "the installer has not been inspected yet"})
+        self.assertEqual(r["busy"], {"step": "compare", "applying": False, "toasts": [["err", "'demo' already has a build job"]],
+                                     "warnings": ["this installer (0.9) is older"]})
+        self.assertEqual(r["back"], {"step": "source", "check": None})
+        self.assertEqual(r["cancelled"], {"updater": None, "closed": 4, "posts": 0})
+        self.assertEqual(r["lost"]["step"], "source")
+        self.assertIn("connection to the server was lost", r["lost"]["error"])
+        self.assertEqual(r["wizard"], {"updater": None, "wizard": "source"})
+        self.assertEqual((r["whileBusy"], r["nothingPicked"]), (None, ["source", 0]))
+
+    def test_the_wizard_uses_the_same_installer_steps(self):
+        r = self.run_js(self.SETUP + """
+  let uploaded = null;
+  api.upload = async (url, file, progress) => { progress(5, 10); uploaded = [url, file.name, view.wizard.upload.loaded]; return { id: "feedfeedfeedfeed" }; };
+  view.newPackage();
+  await view.wizardChoose();
+  const inspecting = view.wizard.step;
+  await detected();
+  const details = { step: view.wizard.step, form: view.wizard.form.folder, updater: view.updater };
+  view.newPackage();
+  view.wizardDrop({ dataTransfer: { files: [{ name: "Demo.pkg", size: 10 }] } });
+  await settle();
+  return { inspecting, details, uploaded, step: view.wizard.step, upload: view.wizard.upload, posts: posts.map((p) => p[1]) };
+""")
+        self.assertEqual((r["inspecting"], r["details"]), ("inspect", {"step": "details", "form": "demo", "updater": None}))
+        self.assertEqual((r["uploaded"], r["step"], r["upload"]), (["/api/macos/incoming", "Demo.pkg", 5], "inspect", None))
+        self.assertEqual(r["posts"], [{"path": "/Users/a/Downloads/Demo-1.1.pkg"}, {"incoming_id": "feedfeedfeedfeed"}])
+
+
 NETWORK_STUBS = """
 const net = { down: false }, routes = {}, requests = [], sources = [];
 const fetch = async (url, opts) => {

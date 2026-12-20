@@ -622,6 +622,7 @@ def read_image(name: str, rel: str, ctx: WebContext = Depends(get_ctx)):
 
 INCOMING = ".incoming"
 CONTENTS_FILE = "contents.json"
+SOURCE_FILE = "source-path"          # the installer an inspection was for, when it was not uploaded
 INCOMING_ID = re.compile(r"^[0-9a-f]{16}$")
 INCOMING_MAX_AGE = 24 * 3600
 INSTALLER_SUFFIXES = {".dmg", ".pkg", ".mpkg", ".app"}
@@ -718,6 +719,8 @@ def inspect(body: InspectIn, request: Request, ctx: WebContext = Depends(get_ctx
         info["icon_url"] = f"/api/macos/incoming/{d.name}/icon" if info.pop("icon") else None
         info["prefix"] = prefix
         (d / CONTENTS_FILE).write_text(json.dumps(info.pop("contents")))   # for the project made from it
+        if not body.incoming_id:
+            (d / SOURCE_FILE).write_text(str(source))
         apps = info["apps"]
         reporter.log(f"found {info['inner']}: " + (f"{apps[0]['bundle_id']} {apps[0]['version']}" if apps
                                                      else f"pkg {info['pkg_identifier']} {info['pkg_version']}"))
@@ -805,3 +808,69 @@ def create_project(body: CreateIn, request: Request, ctx: WebContext = Depends(g
         shutil.rmtree(incoming, ignore_errors=True)
     log.info("created project %s", d)
     return get_project(body.folder, ctx)
+
+
+# -- Update…: a new installer for an existing project (phase 2) -------------------------------------
+#
+# The installer is chosen and inspected as in the wizard (POST /incoming, POST /inspect), then:
+# POST /projects/{n}/update?dry_run=true   the new installer against what the project has now
+# POST /projects/{n}/update                the recipe points at it; Publish does the rest
+
+class UpdateIn(BaseModel):
+    incoming_id: str                     # from POST /inspect
+    copy_source: bool = False            # an installer chosen on this Mac: copy it into the project
+    remove_old: bool = False             # delete the previous installer, if it is inside the project
+
+
+def _rel_inside(path: Path, d: Path) -> Optional[str]:
+    """`path` relative to the project folder `d`, None if it is somewhere else."""
+    try:
+        return str(path.resolve().relative_to(d.resolve()))
+    except (OSError, ValueError):
+        return None
+
+
+@router.post("/projects/{name}/update")
+def update_project(name: str, body: UpdateIn, request: Request, dry_run: bool = False,
+                   ctx: WebContext = Depends(get_ctx)):
+    from ..update import apply_update, check_update
+    from .api_common import path_allowed
+
+    d = project_dir(ctx, name)
+    project = load_project(d)
+    incoming = _incoming_dir(ctx, body.incoming_id)
+    uploaded = _incoming_installer(incoming)
+    try:
+        contents = json.loads((incoming / CONTENTS_FILE).read_text())
+        installer = uploaded or Path((incoming / SOURCE_FILE).read_text())
+    except (OSError, ValueError):
+        raise HTTPException(400, "the installer has not been inspected yet: choose it again")
+    if uploaded is None and (not path_allowed(request, installer) or not installer.exists()):
+        raise HTTPException(400, f"installer not found or not allowed: {installer}")
+
+    old = project.source
+    same_file = old.exists() and installer.exists() and old.resolve() == installer.resolve()
+    if dry_run:
+        check = check_update(project, contents, installer.name)
+        if same_file:
+            check.warnings.insert(0, "this is the installer the project already uses")
+        replaces = uploaded is not None and (d / "source" / installer.name).exists()
+        return {**check.to_dict(), "uploaded": uploaded is not None, "source": str(installer),
+                "icon_url": f"/api/macos/incoming/{incoming.name}/icon" if (incoming / "icon.png").is_file() else None,
+                # as the project keeps its installer so far: inside the folder, or by reference
+                "copy_default": _rel_inside(old, d) is not None,
+                "replaces": replaces,
+                "old_source": {"name": old.name, "exists": old.exists(), "rel": _rel_inside(old, d)}}
+
+    _busy(ctx, name)
+    if same_file:
+        raise PackagingError("this is the installer the project already uses")
+    apply_update(project, installer, copy=body.copy_source and uploaded is None, move=uploaded is not None,
+                 contents=contents, remove_old=body.remove_old)
+    project = load_project(d)
+    if (incoming / "icon.png").is_file():            # where the builder puts the extracted icon
+        (d / "dist").mkdir(exist_ok=True)
+        shutil.copy2(incoming / "icon.png", d / "dist" / f"{_safe(project.name)}.png")
+    shutil.rmtree(incoming, ignore_errors=True)
+    log.info("project %s: installer is now %s", d, project.source)
+    return get_project(name, ctx)

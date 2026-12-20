@@ -248,6 +248,104 @@
           </div>
         </template>
 
+        <!-- ======================= Update…: a new installer for the open project ======================= -->
+        <template x-if="updater">
+          <div class="wizard">
+            <div class="project-header">
+              <div class="big-icon"><img x-show="detail?.has_icon === true" :src="iconUrl()" alt=""></div>
+              <div class="project-title"><h1 x-text="'Update ' + (intuneCfg.displayName || recipe.name || updater.project)"></h1>
+                <p class="muted small status-msg">Choose the new version of the installer. The project keeps its added files, scripts,
+                  Intune details and assignments; Publish then uploads the new package to the same app in Intune.</p></div>
+              <div class="actions"><button @click="cancelUpdate()">Cancel</button></div>
+            </div>
+            <ol class="wizard-steps">
+              <li :class="{ active: updater.step === 'source', done: updater.step !== 'source' }">New installer</li>
+              <li :class="{ active: updater.step === 'inspect', done: updater.step === 'compare' }">Inspect</li>
+              <li :class="{ active: updater.step === 'compare' }">Compare</li>
+              <li>Publish</li>
+            </ol>
+
+            <template x-if="updater.step === 'source'">
+              <div class="card dropzone" :class="{ dropping: updater.dropActive }"
+                   @dragover.prevent="updater.dropActive = true" @dragleave.self="updater.dropActive = false" @drop.prevent.stop="flowDrop('updater', $event)">
+                <p class="drop-title">Drop the new .dmg or .pkg here</p>
+                <div class="row center">
+                  <button class="primary" @click="flowChoose('updater')">Choose from this Mac…</button>
+                  <button @click="flowPickUpload('updater')">Upload…</button>
+                </div>
+                <p class="muted small">The installer so far: <span class="mono" x-text="detail?.source?.name"></span><span x-show="detail?.source?.exists === false"> (not on this Mac)</span><span
+                  x-show="detail?.state?.version">, version <span x-text="detail?.state?.version"></span> in Intune</span>.</p>
+                <template x-if="updater.upload">
+                  <div class="task">
+                    <div class="task-label">Uploading <span x-text="updater.upload.name"></span>
+                      <span class="task-pct" x-text="fmt.pct(updater.upload.loaded, updater.upload.total) + '%'"></span></div>
+                    <div class="bar"><div class="bar-fill" :style="`width: ${fmt.pct(updater.upload.loaded, updater.upload.total)}%`"></div></div>
+                  </div>
+                </template>
+                <p class="err-text" x-show="updater.error" x-text="updater.error"></p>
+              </div>
+            </template>
+
+            <template x-if="updater.step === 'inspect'">
+              <div class="card center-card">
+                <span class="spinner big"></span>
+                <p>Inspecting <span class="mono" x-text="updater.path ? updater.path.split('/').pop() : 'the upload'"></span>…</p>
+                <p class="muted small">Disk images are mounted and packages expanded to read bundle ids and versions. Progress is in the Activity panel.</p>
+              </div>
+            </template>
+
+            <template x-if="updater.step === 'compare' && updater.check">
+              <div class="cards wizard-details update-details">
+                <div class="card">
+                  <h3>Version</h3>
+                  <div class="update-versions">
+                    <div>
+                      <div class="muted small" x-text="updateCurrentLabel"></div>
+                      <div class="update-version" x-text="updater.check.current_version || 'unknown'"></div>
+                      <div class="mono small muted wrap" x-text="updater.check.current_bundle_id || ''"></div>
+                    </div>
+                    <div class="update-arrow">→</div>
+                    <div>
+                      <div class="muted small">This installer</div>
+                      <div class="update-version" x-text="updater.check.new_version || 'unknown'"></div>
+                      <div class="mono small muted wrap" x-text="updater.check.new_bundle_id || ''"></div>
+                    </div>
+                    <span class="pill" :class="updateRelation.cls" x-text="updateRelation.label"></span>
+                  </div>
+                  <dl>
+                    <dt>Installer</dt><dd class="mono small wrap" x-text="updater.check.installer"></dd>
+                    <dt>Contains</dt><dd class="mono small wrap" x-text="updater.check.inner || '—'"></dd>
+                    <dt>Replaces</dt><dd class="mono small wrap" x-text="updater.check.current_source"></dd>
+                  </dl>
+                  <template x-if="updater.check.warnings.length > 0">
+                    <div class="note warn-note small import-warnings update-warnings"><strong>Check before you go on:</strong>
+                      <ul><template x-for="(w, i) in updater.check.warnings" :key="i"><li x-text="w"></li></template></ul></div>
+                  </template>
+                </div>
+
+                <div class="card form">
+                  <h3>Project</h3>
+                  <p class="muted small">Carried over unchanged: <span x-text="updateKept"></span>. To change any of it, use Edit afterwards.</p>
+                  <label class="field check update-option" x-show="!updater.check.uploaded">
+                    <input type="checkbox" x-model="updater.copy_source">
+                    <span>Copy the installer into the project<small>Otherwise the recipe references <span class="mono" x-text="updater.check.source"></span>.</small></span></label>
+                  <p class="small" x-show="updater.check.uploaded">The upload is kept in the project's <code>source/</code> folder<span
+                    x-show="updater.check.replaces">, where it replaces the file of the same name</span>.</p>
+                  <label class="field check update-option" x-show="updateCanRemoveOld">
+                    <input type="checkbox" x-model="updater.remove_old">
+                    <span>Delete the previous installer from the project<small><span class="mono" x-text="updater.check.old_source.rel"></span>
+                      is no longer needed for this app; the package built from it stays in <code>dist/</code>.</small></span></label>
+                  <p class="note small">Nothing changes in Intune yet. The next step shows what Publish will do.</p>
+                  <div class="row">
+                    <button @click="updateBack()">Back</button>
+                    <button class="primary push" :disabled="updater.applying === true" @click="updateApply()">Use this installer</button>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </template>
+
         <!-- ======================= new-package wizard ======================= -->
         <template x-if="wizard">
           <div class="wizard">
@@ -371,6 +469,8 @@
               </div>
               <div class="actions" x-show="!editing">
                 <button :disabled="!canEdit" @click="startEdit()" :title="detail.error ? 'Fix the recipe here' : ''">Edit</button>
+                <button x-show="detail.app_id" :disabled="busy || !!detail.error" @click="startUpdate()"
+                        title="A new version of the installer for this app: compare it, then publish it">Update…</button>
                 <button :disabled="busy || !!detail.error || detail.source?.exists === false" @click="build()"
                         :title="detail.source?.exists === false ? 'The installer file is missing' : ''">Build</button>
                 <button class="primary" :disabled="busy || !!detail.error || !$store.auth.configured" @click="publish()">Publish</button>
@@ -694,7 +794,7 @@
                     <dt>Installer</dt>
                     <dd><span class="mono" x-text="detail.source.name"></span>
                       <span class="pill err" x-show="!detail.source.exists">missing</span>
-                      <button class="small" x-show="!detail.source.exists" @click="startEdit()"
+                      <button class="small" x-show="!detail.source.exists" @click="detail.app_id ? startUpdate() : startEdit()"
                               x-text="detail.state?.imported && !detail.state?.fingerprint ? 'Choose the installer…' : 'Choose it again…'"></button></dd>
                     <dt>Type</dt>
                     <dd x-text="{dmg: 'Disk image (.dmg)', pkg: 'Installer package (.pkg)', app: 'Application (.app)'}[detail.source.kind] || '—'"></dd>

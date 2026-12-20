@@ -35,5 +35,8 @@ recorded in `p.dialogs`. A file chooser gets `p.choose_files`.
 Things learned the first time (session 4):
 - `tbody > tr:nth-child(n)` counts the `<template x-for>` as a child: the first row is 2.
 - Hidden `x-show` elements are in the DOM: test for visibility, not existence.
+- Toasts sit at the top and stack downwards: the second one covers the project's buttons
+  (Edit, Update…, Build, Publish) until it goes away. Read them with `p.toasts()`, then
+  `p.dismiss_toasts()` before the next click up there.
 - Stop the server with `kill -9` to simulate a crash: a plain `kill` (like Ctrl+C) lets a
   running job and its event stream finish first.
