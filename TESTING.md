@@ -140,7 +140,8 @@ Session 2 checked all of these in the test tenant, except the three sign-in item
       diff → Save → Publish → new description in Intune.
 - [ ] Scripts tab: **New** pkg postinstall → appears as a new file in the diff.
 - [ ] Assignments: group search (signed in) → Publish changes the assignments in Intune.
-- [ ] Payload: drop a file on the payload area → upload progress → row added.
+- [ ] Payload: drop a file on the payload area → upload progress → file added (since session 4
+      it lands in the selected folder of the tree, see below).
 - [ ] Source: switch to another installer version (Choose… or Upload…) → Publish → the
       app in Intune shows the new version.
 - [ ] **+ New package**: Choose… a DMG and drop a .pkg → detected values + icon → Create →
@@ -154,6 +155,50 @@ Session 2 checked all of these in the test tenant, except the three sign-in item
       that does not exist is refused. Started with `--projects-dir`, the field is read-only.
       In the synced folder, check that `.macpackager-state.json` reaches a second Mac
       (otherwise that Mac re-uploads on Publish) and that Build works on online-only files.
+
+Added in session 4 (M5). **Checked on 2026-12-20 in headless Chrome** against a server with a
+pretend sign-in and a pretend Graph (`tests/browser/`), with real mouse, drag and file-drop
+events and screenshots; the group lookups were also run read-only against the tenant.
+`[x]` = seen working there. **Not done: a publish against the real tenant with these
+changes**, and anything that needs a second Mac or a real synced folder.
+- [x] **Payload tree** (Edit → 2 Payload): the installer's app *from the installer*, added
+      files in their folders. **Inspect the installer** is offered while that is unknown.
+- [x] Select a folder → **Upload files…** puts the file there. Drop a file from the Finder
+      onto a folder row (outlined while over it). Drag an added file onto another folder →
+      its destination changes. Dropping a folder is refused with a hint; **Folder from this
+      Mac…** adds one.
+- [x] Select an added file → destination, source and mode in the panel; **Remove from the
+      package**; **New folder…**. Review & save shows the `files:` diff; after Build,
+      `pkgutil --payload-files` lists the new paths.
+- [x] Layout: tree and panel side by side, stacked in a narrow window; light and dark mode.
+- [x] **Group check** (signed in): *n users*, *n devices*, *dynamic device group*, *no
+      members*; **Available** for a device group → warning; an unknown name → error after
+      leaving the field (nothing while typing); a typed name shows the id it resolved to;
+      All users + excluded device group → warning that the exclusion has no effect.
+- [x] **Publish** with a warning → the confirmation lists it, the log shows it in orange and
+      the toast mentions it; with an unresolved group → refused, no job.
+- [x] Against the tenant, read-only: `/groups/{id}` and `/groups/{id}/transitiveMembers`
+      answer as the check expects (`@odata.type` on every member, 404 for an unknown id).
+      The three local projects check clean.
+- [ ] Does Intune itself accept `available` for a device group at `/assign`? (The check only
+      warns; if Intune rejects it, the warning could become an error.) Needs a publish.
+- [x] **Missing installer:** status *Installer missing*, Build disabled, **Choose it again…**
+      opens Edit; Publish sends only metadata and assignments, with a warning; Force upload
+      is refused. A path that isn't there is flagged in Review & save.
+- [x] **Server stopped:** banner "No connection", gone again when it is back. Killed during a
+      publish: *reconnecting…*, and after a restart the job is *lost* with an explanation.
+      A new run (new token): banner "was restarted". Note: Ctrl+C during a job lets the job
+      and its log finish before the server exits.
+- [x] **Sign-in banner** (also the session 3 items): countdown, **Use a code instead**, **Use
+      the browser instead**, **Cancel**. Session expired: the top bar switches and says so;
+      a Publish then shows the banner with the job's name, continues after the sign-in, and
+      the top bar shows the account again.
+- [x] **Settings → Projects folder** (session 3): the folder picker opens above the dialog,
+      Escape closes only the picker, switching reloads the list, a missing folder is refused.
+- [ ] A publish against the real tenant from the web UI with the M5 changes (new package and
+      an update), as in section 6/9.
+- [ ] Projects in a real synced OneDrive/SharePoint folder, and `.macpackager-state.json` on a
+      second Mac.
 
 The user confirmed on 2026-12-20 that the session 3 setup and sign-in work in the tenant.
 Which of the banner actions (switching method, Cancel) and the read-only environment

@@ -1,6 +1,6 @@
 # Handover — macpackager
 
-Status at the end of session 3 (2026-12-20). Read this first, then `PLAN.md`
+Status at the end of session 4 (2026-12-20). Read this first, then `PLAN.md`
 (design and roadmap, web UI in section 5) and `README.md` (setup and usage).
 
 Session 1 built the engine and CLI (phase 1a). Session 2 built the local web UI
@@ -8,7 +8,11 @@ Session 1 built the engine and CLI (phase 1a). Session 2 built the local web UI
 variables into the config file and the Settings dialog, and added browser sign-in.
 A follow-up on the same day added the projects folder setting (config file, CLI and
 Settings), so the projects can live in a synced SharePoint/OneDrive folder.
-Everything is on `main` and pushed. M5 (polish) is next.
+Session 4 built M5 (polish): the group check before publishing, error states, and the
+payload tree. Sessions 1–3 are on `main` and pushed; session 4 was written on the branch
+`feature/m5-polish` (check `git log` / `git status` for whether it has been committed and
+merged since). **Next: one publish against the tenant with M5** (TESTING.md, section 11),
+then phase 2.
 
 ## What this is
 
@@ -47,7 +51,20 @@ Confirmed live in the test tenant:
   the read-only environment-variable fields were tried. Those are covered by unit tests
   and by a run against real MSAL with a made-up client id (timeout, cancel, result page).
 
+- Session 4 (2026-12-20): M5 was **clicked through by Claude in headless Chrome**
+  (`tests/browser/`: a small DevTools driver and a server with a pretend sign-in and Graph),
+  with real mouse, drag and file-drop events and screenshots: wizard, payload tree, save,
+  build, group check, publish, missing installer, server stopped/crashed/restarted, sign-in
+  banner, Settings folder picker, light/dark, narrow window. The group lookups were run
+  **read-only against the tenant** with the cached sign-in: `/groups/{id}` and
+  `/groups/{id}/transitiveMembers?$select=id&$top=999` answer as `intune/groups.py` expects
+  (one group there has a `membershipRule` without being dynamic, so `groupTypes` must stay
+  part of the test). The user has not looked at M5 themselves yet.
+
 Not yet verified:
+- A publish against the real tenant with the M5 changes (the pretend Graph accepted it).
+- Whether Intune's `/assign` rejects `available` for a device group or accepts it without
+  effect. The group check warns either way; if Intune rejects it, make it an error.
 - Uploads over 1 GB that run long enough to need the upload link renewed (`renewUpload`).
 - Re-wrapping a vendor pkg *with* added files on a live tenant (unit-tested only).
 - Detection for a pkg without any `.app` (falls back to the pkg identifier).
@@ -56,7 +73,8 @@ Not yet verified:
 - `available` and `uninstall` assignment intents.
 
 **Phase 1b (web UI): M0–M4 done and confirmed in the browser against the test tenant; M5
-(polish) is open.** Plan, decisions and milestones: `PLAN.md` section 5.
+(polish) is built and confirmed in headless Chrome, not yet with a publish to the tenant.** Plan, decisions and milestones: `PLAN.md`
+section 5.
 
 ## Environment
 
@@ -88,7 +106,7 @@ Not yet verified:
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 95 tests, ~9 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 137 tests, ~10 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -96,18 +114,19 @@ uv run macpackager ui
 
 | File | Role |
 |---|---|
-| `macpackager/sources.py` | Opens a dmg (mounts it), app or pkg (`pkgutil --expand`); reads bundle id/version from Info.plist or PackageInfo; extracts the icon |
+| `macpackager/sources.py` | Opens a dmg (mounts it), app or pkg (`pkgutil --expand`); reads bundle id/version from Info.plist or PackageInfo; extracts the icon; `describe_contents()` (what the installer puts on the Mac, for the payload tree) |
 | `macpackager/builder.py` | Staging root, extra files, pkg scripts, `pkgbuild` (non-relocatable, root:wheel) → `productbuild`; passthrough; strips quarantine; checks the signing identity |
 | `macpackager/project.py` | `recipe.yaml` model and validation |
 | `macpackager/config.py` | Global config (signing, `identifier_prefix`, `intune`); signing precedence (CLI > recipe > global default); `resolve_intune()` (environment > file); `resolve_projects_dir()` (flag > environment > file > `./projects`) |
 | `macpackager/scaffold.py` | New projects: `inspect_installer` (detect + suggest), `create_project` (commented template, YAML-safe), `suggested_prefix` |
-| `macpackager/state.py` | `<project>/.macpackager-state.json`: fingerprint of the package inputs, used to skip unchanged uploads |
+| `macpackager/state.py` | `<project>/.macpackager-state.json`: fingerprint of the package inputs, used to skip unchanged uploads; `save_contents`/`load_contents` (installer contents, tied to the installer file's name, size and mtime) |
 | `macpackager/progress.py` | Progress bar pinned below the logs (`echo()`, `BarAwareHandler`) |
 | `macpackager/intune/auth.py` | MSAL `TokenProvider`: browser (loopback) or device code sign-in, both cancellable; client credentials; `from_config()` |
-| `macpackager/intune/graph.py` | Graph client (beta), retries on 429/5xx |
+| `macpackager/intune/graph.py` | Graph client (beta): waits out 429/5xx (`max_wait`), repeats GET/PATCH after a network error, `GraphUnavailable` |
+| `macpackager/intune/groups.py` | `check_assignments()`: looks the assignment groups up (exists, unique, users or devices) and judges them; `problems()` |
 | `macpackager/intune/encrypt.py` | Intune encryption, ProfileVersion1 |
-| `macpackager/events.py` | `Reporter`: log lines, byte progress tasks, stages. `CliReporter` (terminal bars), `EventReporter` (structured events for SSE) |
-| `macpackager/workflow.py` | `build_project()`, `publish_project()`: fingerprint check → build → publish → state → appId write-back. Used by CLI and web |
+| `macpackager/events.py` | `Reporter`: log lines, warnings (`warn`), byte progress tasks, stages. `CliReporter` (terminal bars), `EventReporter` (structured events for SSE) |
+| `macpackager/workflow.py` | `build_project()`, `publish_project()`: group check → fingerprint check → build → publish → state → appId write-back; `uploaded_before()`, `missing_installer()`. Used by CLI and web |
 | `macpackager/recipe_io.py` | Writes `recipe.yaml` with ruamel round-trip (comments kept), validates before replacing; `save_recipe`, `render_recipe`, `set_app_id` |
 | `macpackager/intune/content.py` | Platform-neutral: content version + encrypt + blob upload + commit, `assign`, `search_groups`, `group_names`, `portal_url` |
 | `macpackager/intune/macos.py` | `macOSPkgApp`: metadata/detection bodies, `publish()`, `update_metadata()`, `list_pkg_apps()` |
@@ -115,11 +134,12 @@ uv run macpackager ui
 | `macpackager/web/app.py` | FastAPI app factory + security middleware (Host check, per-launch token → cookie, CSRF header) |
 | `macpackager/web/jobs.py` | `JobManager`: one worker thread, per-job event buffer, `macpackager` log capture |
 | `macpackager/web/auth.py` | `AuthService`: silent tokens for API calls, interactive sign-in only inside jobs (`browser_signin` / `device_code` / `signin_end` events), `cancel_signin()`, `reset()` when the Intune settings change |
-| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=`; M4: `POST /incoming` (upload without project), `POST /inspect` (job), `GET /incoming/{id}/icon`, `POST /projects` (create) |
-| `macpackager/web/api_common.py` | `/api/info`, `/api/auth/*`, `/api/groups`, `/api/jobs` (+ SSE), `/api/settings`, `/api/fs/browse` |
+| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=`; M4: `POST /incoming` (upload without project), `POST /inspect` (job), `GET /incoming/{id}/icon`, `POST /projects` (create); M5: `installer` in the detail, `POST /projects/{n}/inspect` (job), status `nosource`, `warnings` in the dry run |
+| `macpackager/web/api_common.py` | `/api/info`, `/api/auth/*`, `/api/groups`, `/api/groups/check`, `/api/jobs` (+ SSE), `/api/settings`, `/api/fs/browse` |
 | `macpackager/web/server.py` | `macpackager ui`: binds 127.0.0.1, prints/opens the tokenised URL |
-| `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell, auth/console/toast stores), `platform/macos.js` (list, detail, edit mode), `platform/macos-recipe.js` (pure draft ↔ recipe conversion), `api.js` (fetch + SSE + XHR upload), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
-| `tests/` | `test_core` (real builds), `test_signing`, `test_publish` (fake Graph, workflow, groups), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE, save/upload), `test_scaffold` (suggestions, templating, CLI init), `test_web_js` (jsc: draft↔recipe round trip, Alpine expression + JS syntax) |
+| `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell; conn/auth/console/toast/picker/settings stores), `platform/macos.js` (list, detail, edit mode, payload tree, group check), `platform/macos-recipe.js` (pure: draft ↔ recipe conversion, payload tree model), `api.js` (fetch + SSE + XHR upload, `api.hooks`), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
+| `tests/browser/` | Not unit tests: `cdp.py` (headless Chrome driver) and `serve_fake.py` (UI server with pretend sign-in and Graph) for clicking through the page; README there |
+| `tests/` | `test_core` (real builds, installer contents), `test_signing`, `test_publish` (fake Graph, workflow, group check, Graph client retries, missing installer), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE, save/upload), `test_scaffold` (suggestions, templating, CLI init), `test_web_js` (jsc: draft↔recipe round trip, payload tree, the macOS view and the stores on a fake network, Alpine expression + JS syntax, balanced tags) |
 
 **The engine is UI-agnostic on purpose.** All logic lives in the modules above. The
 CLI is a thin layer, and the web UI should be one too: call `load_project`, `build`,
@@ -150,6 +170,22 @@ logic in the API layer.
   a duplicate.
 - **`available` can't target allDevices** (Intune: "Available Intent does not support the
   AllDevices VirtualGroup"); available apps go to users. Device groups fail the same way.
+- **The group check runs before anything else in a publish** (`workflow.check_assignments`,
+  right after the sign-in): an unresolvable group must stop it before the app is created,
+  also on the metadata-only path, so the PATCH doesn't go out with assignments that can't
+  follow. Users-or-devices is a snapshot of up to 999 members, so it only ever warns. A
+  lookup that fails (403, throttled) is "unchecked", never a verdict.
+- **A POST is not repeated after a network error** (`graph.RETRY_AFTER_NETWORK_ERROR`): the
+  request may have arrived, and a second "create app" makes a duplicate. GET and PATCH are.
+- **Upload URLs stay out of messages.** The Azure URL carries the upload signature, and
+  `requests` puts the URL into its exception texts: use `graph.network_reason(exc)`.
+- **A missing installer doesn't block metadata.** With an upload on record for the recipe's
+  appId (`workflow.uploaded_before`), Publish updates metadata and assignments and warns;
+  Build, a first publish and Force upload stop with `missing_installer()`. Project status
+  `nosource`.
+- **Installer contents are a cache, not a fact** (`state.load_contents`): valid only while the
+  installer file's name, size and mtime are the ones it was made for. Writing it must not
+  touch `updated` in the state file (that is "last upload" in the UI).
 - **Progress output:** while a bar is active, all output must go through
   `progress.echo()`. The UI will need the same events, for example streamed as
   server-sent events.
@@ -174,6 +210,12 @@ logic in the API layer.
 - **The token cache can hold accounts of another tenant or app registration** (shared file,
   environment overrides). `TokenProvider._silent` tries every account instead of the first,
   and a tenant or client id change in Settings signs out.
+- **A 401 from the UI server is one of two things**, told apart by `code`: `session_locked`
+  (the server was restarted; the page's token is from the earlier run) and `not_signed_in`
+  (Microsoft). `api.js` reports them through `api.hooks`; a locked answer must not count
+  as "the server is back" (it did once, see the test).
+- **A job stream that ends without `end`** is followed up (`console._streamLost`): the job is
+  asked for; unknown to the server = status `lost`, so the page never waits forever.
 - **Tests must stay off the real `~/.config/macpackager`.** `TokenProvider` resolves
   `CACHE_PATH` at call time so tests can patch it; web tests use `clean_env()` to drop the
   developer's own `MACPKG_*` variables. To try the UI by hand without touching the real
@@ -182,17 +224,22 @@ logic in the API layer.
 
 ## Start of the next session
 
-1. Work is on `main`, pushed to `origin` (the old `feature/web-ui` branch is fully merged).
-   Session 3 and the projects folder follow-up each used a short-lived feature branch,
-   merged into `main` and pushed at the user's request.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (95 tests, ~9 s).
+1. Sessions 1–3 are on `main`, pushed to `origin` (the old `feature/web-ui` branch is fully
+   merged and can be deleted). Each later piece of work used a short-lived feature branch,
+   merged into `main` and pushed at the user's request; session 4 is `feature/m5-polish`.
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (137 tests, ~10 s).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
    (`web/api_common.py`) and `EXPECTED_API_VERSION` (`web/static/app.js`) together when
    endpoints change, so an outdated server shows a restart banner.
-4. No browser automation is available to Claude here (no Chrome, no Node): frontend
-   changes are checked with the jsc tests (`tests/test_web_js.py`), the API on a live
-   server with `curl`, and then by the user in the browser.
+4. **The page can be tested in a real browser:** Chrome is installed, and `tests/browser/`
+   drives it headless (README there). Do that for every change to `index.html` or the
+   stores: in session 4 it found five things no other test could (below). The Claude in
+   Chrome extension's tools did not appear in the CLI session even after a restart; the
+   headless route doesn't need them. Still no Node. Logic is checked with the jsc tests
+   (`tests/test_web_js.py`) and the API with `curl`. The jsc tests can run the real
+   `api.js`, `app.js` stores and `macosView()` on stubs (`SHELL_STUBS`, `NETWORK_STUBS`):
+   write the logic so it can be called that way, and keep templates thin.
 
 ## Web UI: what exists (phase 1b, M0–M4, plus session 3)
 
@@ -246,6 +293,36 @@ FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholde
   Unit-tested (API, and the store in jsc) and tried over HTTP against a running server;
   **not** clicked through in a browser and **not** tried with a real synced folder.
 
+- **M5 (session 4, API_VERSION 8), built but not yet confirmed in a browser:**
+  - *Group check.* `intune/groups.py`; `POST /api/groups/check` (silent token). The view
+    (`macos.js`: `checkRows`, `assignSig`, `runGroupCheck`) checks the assignments on screen,
+    debounced, not while a group field has the focus, and only shows results while the
+    list is still the one they were made for. `publish()` runs it first: errors refuse,
+    warnings go into the confirmation; signed out, the job's own check covers it.
+    `PublishResult.warnings` → a toast after the job.
+  - *Error states.* `conn` store (offline banner with polling, locked banner), `server-back`
+    bus event (reload info, sign-in, lists; resync the job console), `reconnecting…` and
+    `lost` in the Activity panel, `auth.expired()`, sign-in banner with the waiting job's
+    name and a countdown (`console.signinReason` / `signinLeft`), Graph and blob retries
+    reported as warnings in the job log, missing installer (above).
+  - *Payload tree.* Model in `macos-recipe.js` (`macosPayloadTree`, `macosPayloadRows`): a
+    view of the flat `files:` list, rebuilt on every change; rows are drawn by one `x-for`
+    (no recursion in templates). Selection (`payloadSel`) decides where new files go
+    (`payloadTarget`). Folders made in the UI (`payloadFolders`) are not part of the recipe.
+    The same model draws the read-only Payload card (`payloadView`).
+
+Found only in the browser (session 4), all fixed:
+- A template expression that reads both `detail`/`recipe` and `draft` threw on Save: Save
+  replaces `detail` first, which re-runs the expression before `x-if` removes the editor,
+  with `draft` already null. Such expressions go into a null-safe getter (`installerSwapped`).
+- Chrome kept running a cached `app.js` for minutes after it changed (no `Cache-Control` on
+  `/static/`). The page and its scripts are now `no-cache`; before that, "static files
+  reload" was only true by luck.
+- Stacked toasts at the bottom covered the Save button of the Settings dialog, so a failed
+  Save hid the button behind its own error. Toasts are at the top now.
+- After a publish that had to sign in again, the top bar still said "Not signed in".
+- A restarted server made `loadProjects` toast "session locked" under the banner saying so.
+
 Alpine pitfalls hit in this session (keep in mind):
 - `Alpine.raw()` in computed state hides reads, so it never updates (test guards it).
 - Boolean attributes are only removed for false/null/undefined: `x || list.length` (0) or
@@ -253,24 +330,19 @@ Alpine pitfalls hit in this session (keep in mind):
 - Push an object into a reactive array, then mutate `arr[arr.length - 1]` (the reactive
   copy), never the plain object you pushed; remove items by id. Not covered by a test.
 
-## Next: M5 (polish)
+## Next: a publish with M5, then phase 2
 
-1. **Payload as a target-filesystem tree** (PLAN.md section 5 mockup): the app from the
-   installer plus added files in their folders, drop files onto a folder, side panel for
-   dest/mode. Today it's a flat table.
-2. **Verify assignment groups live before publishing.** Intune rejects `available` for
-   device groups (allDevices is already caught by recipe validation). Look up each
-   group via Graph (`/groups/{id}?$select=id,displayName,groupTypes,membershipRule`; a
-   device group is usually a dynamic group with a `device.` rule, so `groupTypes` alone
-   isn't enough. Consider the members' object types or a naming hint, and treat it as a
-   warning, not a hard error). Show it inline in the assignment editor (when signed in)
-   and as a pre-flight warning in Publish, *before* the app is created or the package
-   uploaded. Also warn about group names that resolve to 0 or >1 groups
-   (`content.resolve_group`) at the same point. Since 28a31a9 a failed `/assign` is
-   harmless, so this is about clearer, earlier feedback.
-3. **Error states:** missing installer path, sign-in expired during a job, Graph
-   throttling, lost connection to the server (SSE reconnects, but the UI doesn't say so).
-4. **Docs:** keep README/TESTING in sync with whatever M5 changes.
+1. **One real publish from the web UI** with the user (TESTING.md, section 11): a new
+   package and an update, with the group check in the confirmation. And the open question
+   whether `/assign` rejects `available` for a device group.
+2. Let the user look at M5 once; the payload tree and the toasts at the top are matters of
+   taste as much as of function.
+3. Then phase 2 (PLAN.md section 6): update flow, import from Intune.
+
+Not built from the M5 list, on purpose:
+- *New plist…* in the payload tree (a plist editor): phase 3.
+- A full inventory of a vendor pkg's payload in the tree: it would mean reading the pkg's
+  Bom on every inspection; the declared bundles are shown instead.
 
 Loose ends:
 - Projects in a synced folder (see README): `dist/` and `.incoming/` sync along with the
@@ -282,8 +354,9 @@ Loose ends:
   cancelled (device code did the same for 15). A cancelled browser sign-in leaves its
   loopback listener open until that timeout. MSAL logs the full authorize URL at INFO to
   the terminal; harmless (no secret in it), but noisy.
-- A sign-in banner that says how long is left, and a "session expired, sign in again"
-  state for a publish job, would fit M5's error-states item.
+- The group check asks Graph twice per group on every change of the assignment list
+  (debounced). Fine for a handful of groups; if it gets slow, cache per group id for a minute.
+- `publish` resolves a group name twice (check, then `/assign`). Harmless, one extra call.
 - Starlette warns that `httpx` is deprecated for its TestClient (suggests `httpx2`). It
   still works; the user decided to keep `httpx` for now.
 - Test tenant cleanup: the wizard-created `rectangle-test` app (`3469b2e9-…`) and

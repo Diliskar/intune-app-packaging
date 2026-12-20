@@ -183,6 +183,25 @@ of creating a duplicate:
 
 What was last uploaded is stored in `<project>/.macpackager-state.json`.
 
+Before anything is built, created or uploaded, `publish` looks the assignment groups up in
+Entra ID:
+
+- A group name that matches no group or several, or a group id that doesn't exist, stops the
+  publish. Nothing has been changed in Intune at that point.
+- `available` for a group that holds only devices is reported as a warning (Intune offers
+  available apps to users, so nobody would see the app). So is excluding a device group
+  from an assignment to users, or the other way round: Intune doesn't relate users to their
+  devices, so that exclusion has no effect.
+
+Whether a group holds users or devices is read from the membership rule of a dynamic group,
+and from the members (up to 999, nested groups included) of an assigned group. That is a
+snapshot, which is why it only warns.
+
+If the installer file is no longer where the recipe says (cleaned out of Downloads, say),
+`build` stops with a clear message. `publish` still works for an app whose package is
+already in Intune: it updates metadata and assignments and says that the package was left
+as it is.
+
 See [examples/firefox/recipe.yaml](examples/firefox/recipe.yaml) for a full recipe.
 
 ## Web UI
@@ -207,21 +226,47 @@ else the *Projects folder* setting, else `./projects` (see
   **Set up** button opens Settings instead.
 - **Project list:** each project shows its folder, the published version and a status:
   green = in Intune and unchanged, orange = changed (the next Publish uploads a new
-  package), grey = not published yet, red = a problem (e.g. missing installer, invalid recipe).
+  package) or installer missing (Publish still updates metadata and assignments), grey = not
+  published yet, red = a problem (e.g. invalid recipe, or a missing installer for an app
+  that was never uploaded).
 - **Project view:** source, payload, scripts, Intune settings, assignments and builds, plus
   the live state of the app in Intune when signed in. **Build** and **Publish** run as jobs;
   the Activity panel shows the log, the build/publish stages and upload progress.
-- **Edit:** six tabs (Source, Payload, Scripts, Intune, Assignments, Signing). Files can
-  be picked from this Mac (referenced by path) or uploaded into the project; payload
-  files can be dropped onto the Payload tab; scripts are edited in place; groups are
-  searched by name. **Review & save** shows a diff of `recipe.yaml` and the scripts before
+- **Edit:** six tabs (Source, Payload, Scripts, Intune, Assignments, Signing). Scripts are
+  edited in place. **Review & save** shows a diff of `recipe.yaml` and the scripts before
   anything is written; comments in the recipe are kept.
+- **Payload** is a tree of the target Mac's filesystem: what the installer itself installs
+  (marked *from the installer*) and the files you add, each in its folder. Select a folder
+  and upload files, reference a file or a whole folder on this Mac, or make a new folder;
+  drop files from the Finder onto a folder; drag an added file to another folder. The panel
+  next to the tree edits the selected file's destination, source and mode. What the
+  installer installs is known after the wizard, a Build or **Inspect the installer**; for a
+  vendor pkg that is the bundles it declares, not every single file.
+- **Assignments:** groups are searched by name. When signed in, each row shows what the
+  group holds (*12 users*, *dynamic device group*) and any problem from the check that
+  Publish runs (see [Usage](#usage)). **Publish** runs that check first: a group that can't
+  be resolved stops it, a warning is shown in the confirmation.
 - **+ New package:** choose or drop an installer, check the detected name, identifier,
   version and icon, create the project, then continue in the editor.
 
 It only listens on localhost. The printed link contains a one-time token for this run;
 other browser tabs or websites can't use the API without it. After updating macpackager,
 restart `macpackager ui`; the page shows a banner if the running server is older than it.
+Ctrl+C while a job is running lets that job finish before the server exits.
+
+When something goes wrong, the page says what:
+
+- **The server stopped or the Mac slept:** a banner appears and the page keeps trying; the
+  live log of a running job continues where it stopped once the server answers again.
+- **The server was restarted:** the page belongs to the earlier run and says so; open the new
+  link from the terminal. A job that was running then is shown as *lost*, because its
+  outcome is unknown: check the project and the app in Intune before running it again.
+- **The Microsoft session expired:** the top bar switches to *Not signed in*. If that happens
+  in the middle of a Publish, the sign-in banner names the waiting job and shows how much
+  time is left to sign in; the job continues afterwards.
+- **Graph throttles or the network drops:** requests are repeated and the waiting is shown in
+  the Activity panel. An interrupted block of an upload is sent again instead of failing the
+  whole upload.
 
 ## Signing
 
@@ -251,5 +296,8 @@ A vendor pkg without added files or scripts is never re-signed; it keeps the ven
 - A vendor `.pkg` with no added files or scripts is uploaded unchanged, so its signature is kept.
 - `assign` **replaces** all assignments on the app with the ones in the recipe.
 - `available` assignments only work for users (All users or user groups), not for All devices
-  or device groups; the recipe check rejects `available` + `allDevices`.
+  or device groups. The recipe check rejects `available` + `allDevices`; a device group is
+  found by the group check before publishing (a warning).
+- After a network error, Graph reads and updates are repeated, but not requests that create
+  something: a repeated "create app" could leave a duplicate in Intune.
 - Uses Microsoft Graph **beta** (`macOSPkgApp`).

@@ -180,10 +180,12 @@ and requires a random per-launch token (passed in the opened URL, then a cookie 
 | M2 | Project list + project detail (read-only) + Build/Publish with live log. | ✅ |
 | M3 | Editing: all six steps as forms, save with YAML diff preview, file uploads. | ✅ |
 | M4 | New-package wizard: create folder, source pick/upload, inspect, prefill; settings dialog. | ✅ |
-| M5 | Polish: Payload tree, live group verification before publishing, error states, docs. | open |
+| M5 | Polish: Payload tree, live group verification before publishing, error states, docs. | ✅ built and checked in headless Chrome (session 4); a publish to the tenant is still to do |
 
 All of M0–M4 were confirmed in the test tenant, including a real package update with a
-new installer version (see HANDOVER.md).
+new installer version (see HANDOVER.md). M5 was clicked through in headless Chrome against
+a pretend Graph, and its group lookups were run read-only against the tenant; it has not
+published to the tenant yet (TESTING.md, section 11).
 
 After M4 (session 3): the Intune connection (tenant, application ID, sign-in method) moved
 from environment variables into the config file and the Settings dialog, and sign-in got a
@@ -214,7 +216,11 @@ recipe section, so the UI is really an editor for `recipe.yaml` plus Build/Publi
 └─────────────────────┴──────────────────────────────────────────────────────┘
 ```
 
-**② Payload (Composer-style)**: a target-filesystem tree with drag & drop.
+**② Payload (Composer-style)**: a target-filesystem tree with drag & drop. Built in M5 as
+drawn here, except *New plist…* (a plist editor is left for phase 3) and *Owner*, which is
+always root:wheel and therefore only stated. The recipe stays a flat `files:` list; the tree
+is a view of it. What the installer itself installs comes from the last build or inspection
+(for a vendor pkg: the bundles it declares, not every file).
 ```
   Target filesystem                          │ Selected: policies.json
   ▾ /                                        │  Source  ~/proj/files/policies.json
@@ -230,7 +236,9 @@ recipe section, so the UI is really an editor for `recipe.yaml` plus Build/Publi
 lint step.
 **④ Intune**: display name, publisher, description, category, min OS, icon,
 "ignore app version" toggle, notes. Prefilled from detection.
-**⑤ Assignments**: group search (Graph), with intent and include/exclude per row.
+**⑤ Assignments**: group search (Graph), with intent and include/exclude per row. Since M5
+each row also shows what the group holds and the result of the check that Publish runs
+first (`intune/groups.py`).
 **⑥ Review**: a recipe diff and a *Sign package* toggle (prefilled from the global default), then **Build** (shows payload file list and size) and
 **Publish**, with a live log streamed from the engine. When it finishes: a link to the
 app in the Intune portal and the `appId` saved to the recipe.
@@ -259,7 +267,7 @@ and uploads a new content version. Still to do for phase 2:
 | Phase | Scope |
 |---|---|
 | **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
-| 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M4 done, M5 open (section 5). |
+| 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M5 built; M5 still needs a publish against the tenant (section 5). |
 | 2 | Update existing apps, import from Intune, version history. |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
@@ -275,7 +283,9 @@ device install (Rectangle); metadata-only update to an existing app; vendor pkg 
       the pkg identifier as `bundleId`, so confirm what Intune reports.
 - [ ] Which intents (`available`, `uninstall`) the tenant accepts for `macOSPkgApp`.
       Found: `available` is rejected for All devices ("Available Intent does not support the
-      AllDevices VirtualGroup"); available apps go to users.
+      AllDevices VirtualGroup"); available apps go to users. Open: whether `/assign` also
+      rejects `available` for a device *group*, or accepts it without effect (the M5 group
+      check warns either way).
 - [ ] Re-wrapped vendor pkgs with complex `Distribution` logic, such as Office or
       Adobe. Those may need passthrough plus an Intune post-script instead.
 - [ ] `minimumSupportedOperatingSystem` keys accepted on beta (`v13_0`, `v14_0`, `v15_0`, …).
