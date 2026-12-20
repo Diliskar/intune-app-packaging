@@ -91,6 +91,25 @@ class RecipeIOTest(unittest.TestCase):
         self.assertIn("files:\n", text)
         self.assertEqual(load_project(self.d).files, [])
 
+    def test_strings_stay_strings_for_the_reader(self):
+        # Written by ruamel (YAML 1.2), read by PyYAML (YAML 1.1): "yes" is text in one and
+        # true in the other. Found by the import round trip; it applied to the editor as well.
+        tricky = {"owner": "yes", "developer": "No", "notes": "12:30", "informationUrl": "on",
+                  "privacyUrl": "010", "displayName": "1_000", "publisher": "~", "description": "null"}
+        data = read_recipe(self.d)
+        data["intune"].update(tricky)
+        data["name"] = "off"
+        save_recipe(self.d, data)
+        project = load_project(self.d)
+        s = project.intune
+        self.assertEqual({"owner": s.owner, "developer": s.developer, "notes": s.notes, "informationUrl": s.information_url,
+                          "privacyUrl": s.privacy_url, "displayName": s.display_name, "publisher": s.publisher,
+                          "description": s.description}, tricky)
+        self.assertEqual(project.name, "off")
+        self.assertIn('owner: "yes"', self.recipe.read_text())
+        self.assertIn("ignoreVersionDetection: false", self.recipe.read_text())      # real booleans stay plain
+        self.assertEqual(read_recipe(self.d)["intune"]["owner"], "yes")
+
     def test_removed_keys_and_new_sections(self):
         data = read_recipe(self.d)
         data["intune"]["description"] = None

@@ -1,4 +1,4 @@
-"""macOS API: projects (list/detail), icon, build and publish jobs, Intune app state.
+"""macOS API: projects (list/detail), icon, build and publish jobs, Intune app state, import from Intune.
 
 A project is a folder in the projects dir containing a recipe.yaml. All logic
 lives in the engine (project/workflow/recipe_io); this module only translates.
@@ -25,7 +25,7 @@ from ..builder import BuildResult, _safe
 from ..intune.content import APPS, portal_url
 from ..project import ICON_TYPES, Project, load_project
 from ..recipe_io import read_recipe, recipe_file, render_recipe, validate_text, write_text_validated
-from ..state import load_contents, load_state, save_contents
+from ..state import import_warnings, load_contents, load_state, save_contents
 from ..util import PackagingError, log
 from .api_common import get_ctx
 from .app import WebContext
@@ -101,7 +101,14 @@ def project_status(project: Project) -> dict:
     state = load_state(project)
     if not project.intune:
         return {"status": "error", "message": "recipe has no 'intune' section"}
+    # Imported from Intune and nothing uploaded from here yet: there is no build to compare with.
+    imported = bool(state.get("imported")) and not state.get("fingerprint")
     if not project.source.exists():
+        if imported and workflow.uploaded_before(project):
+            return {"status": "nosource",
+                    "message": f"Imported from Intune, where package {state.get('version')} is. Intune doesn't hand "
+                               "the installer out, so the project has none yet: Publish updates metadata and "
+                               "assignments; to upload a new version, choose the installer (Edit, then Source)"}
         if workflow.uploaded_before(project):
             return {"status": "nosource",
                     "message": f"installer not found: {project.source}. Package {state.get('version')} is in "
@@ -116,6 +123,10 @@ def project_status(project: Project) -> dict:
         return {"status": "error", "message": str(exc)}
     if state.get("app_id") != project.intune.app_id:
         return {"status": "changed", "message": "no upload recorded for this appId: Publish uploads the package"}
+    if changed and imported:
+        return {"status": "changed", "message": f"imported from Intune (package {state.get('version')}), and no "
+                                                "package was uploaded from this project yet: Publish builds the "
+                                                "installer and uploads it as a new version of the app"}
     if changed:
         return {"status": "changed", "message": "package inputs changed since the last upload: Publish uploads "
                                                 "a new version"}
@@ -207,6 +218,7 @@ def get_project(name: str, ctx: WebContext = Depends(get_ctx)):
         "error": None,
         **project_status(project),
         "state": state,
+        "import_warnings": import_warnings(project),
         "app_id": app_id,
         "portal_url": portal_url(app_id) if app_id else None,
         "has_icon": _icon_path(project) is not None,
@@ -342,24 +354,100 @@ def project_intune_app(name: str, ctx: WebContext = Depends(get_ctx)):
     return {k: app.get(k) for k in keys}
 
 
-@router.get("/apps")
-def list_apps(ctx: WebContext = Depends(get_ctx)):
-    """macOS PKG apps in the tenant, with the local project linked to each (if any)."""
-    from ..intune.macos import list_pkg_apps
-    linked = {}
+def _linked_projects(ctx: WebContext) -> Dict[str, str]:
+    """Intune app id -> the project folder whose recipe names it."""
+    linked: Dict[str, str] = {}
     if ctx.projects_dir.is_dir():
-        for d in ctx.projects_dir.iterdir():
+        for d in sorted(ctx.projects_dir.iterdir(), key=lambda p: p.name.lower(), reverse=True):
+            if not NAME.match(d.name) or not (d / "recipe.yaml").is_file():
+                continue
             try:
                 p = load_project(d)
             except (PackagingError, OSError):
                 continue
             if p.intune and p.intune.app_id:
-                linked[p.intune.app_id] = d.name
+                linked[p.intune.app_id.lower()] = d.name
+    return linked
+
+
+@router.get("/apps")
+def list_apps(ctx: WebContext = Depends(get_ctx)):
+    """macOS PKG apps in the tenant, with the local project linked to each (if any)."""
+    from ..intune.macos import list_pkg_apps
+    linked = _linked_projects(ctx)
     apps = list_pkg_apps(ctx.auth.graph())
     return sorted(({"id": a["id"], "displayName": a.get("displayName"), "publisher": a.get("publisher"),
                     "primaryBundleId": a.get("primaryBundleId"), "primaryBundleVersion": a.get("primaryBundleVersion"),
-                    "project": linked.get(a["id"])} for a in apps),
+                    "fileName": a.get("fileName"), "lastModifiedDateTime": a.get("lastModifiedDateTime"),
+                    "isAssigned": a.get("isAssigned"), "project": linked.get(a["id"].lower())} for a in apps),
                   key=lambda a: (a["displayName"] or "").lower())
+
+
+# -- import from Intune (phase 2) -------------------------------------------------------------
+#
+# GET  /apps/{id}  what a project made from the app would hold, what it can't hold (warnings),
+#                  and suggested project values
+# POST /import     create the project: recipe linked to the app, Intune scripts, icon, state
+
+def _app_snapshot(ctx: WebContext, app_id: str):
+    from ..importer import load_app
+    from ..intune.content import GUID
+    if not GUID.match(app_id or ""):
+        raise HTTPException(400, f"not an app id: {app_id!r}")
+    return load_app(ctx.auth.graph(), app_id)
+
+
+@router.get("/apps/{app_id}")
+def app_preview(app_id: str, request: Request, ctx: WebContext = Depends(get_ctx)):
+    import base64
+    from ..importer import installer_placeholder, suggest
+    from .api_common import effective_prefix
+
+    snap = _app_snapshot(ctx, app_id)
+    prefix = effective_prefix(request)
+    suggested = suggest(snap, prefix)
+    suggested["folder"] = _unique_folder(ctx, suggested["folder"])
+    return {
+        "id": snap.app_id, "displayName": snap.display_name, "publisher": snap.publisher,
+        "description": snap.description, "minimumOS": snap.minimum_os,
+        "ignoreVersionDetection": snap.ignore_version_detection,
+        "primaryBundleId": snap.bundle_id, "primaryBundleVersion": snap.version, "fileName": snap.file_name,
+        "publishingState": snap.publishing_state, "has_package": snap.content_version is not None,
+        "scripts": {"pre": snap.pre_install_script is not None, "post": snap.post_install_script is not None},
+        "icon": f"data:{snap.icon_type};base64,{base64.b64encode(snap.icon).decode()}" if snap.icon else None,
+        "assignments": [{"intent": a.intent, "group": a.target, "exclude": a.exclude,
+                         "name": snap.group_names.get(a.target)} for a in snap.assignments],
+        "warnings": snap.warnings, "source": installer_placeholder(snap.file_name),
+        "suggested": suggested, "prefix": prefix,
+        "project": _linked_projects(ctx).get(snap.app_id.lower()), "portal_url": portal_url(snap.app_id),
+    }
+
+
+class ImportIn(BaseModel):
+    app_id: str
+    folder: str
+    name: str
+    identifier: str
+
+
+@router.post("/import")
+def import_app(body: ImportIn, ctx: WebContext = Depends(get_ctx)):
+    """Create a project from an app in Intune. Nothing is changed in Intune."""
+    from ..importer import create_project as import_create
+
+    if not NAME.match(body.folder) or body.folder.startswith("."):
+        raise HTTPException(400, "folder name: letters, digits, '.', '_', '-' and spaces only")
+    d = ctx.projects_dir / body.folder
+    if d.exists():
+        raise HTTPException(409, f"a project folder named '{body.folder}' already exists")
+    existing = _linked_projects(ctx).get(body.app_id.lower())
+    if existing:
+        raise HTTPException(409, f"this app already belongs to the project '{existing}'")
+    snap = _app_snapshot(ctx, body.app_id)
+    ctx.projects_dir.mkdir(parents=True, exist_ok=True)
+    import_create(snap, d, name=body.name, identifier=body.identifier.strip())
+    log.info("imported app %s as project %s", snap.app_id, d)
+    return get_project(body.folder, ctx)
 
 
 # -- editing (M3) ----------------------------------------------------------------------------

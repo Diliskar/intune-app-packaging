@@ -167,6 +167,7 @@ macpackager init ~/Downloads/Firefox\ 134.0.dmg projects/firefox
 macpackager build projects/firefox                      # -> projects/firefox/dist/Firefox-134.0.pkg
 macpackager publish projects/firefox                    # build + upload + assign
 macpackager apps                                        # list macOS PKG apps in the tenant
+macpackager import "Google Chrome" projects/chrome      # make a project from an app that is in Intune
 macpackager groups "Mac"                                # find group ids/names for assignments
 ```
 
@@ -203,6 +204,31 @@ already in Intune: it updates metadata and assignments and says that the package
 as it is.
 
 See [examples/firefox/recipe.yaml](examples/firefox/recipe.yaml) for a full recipe.
+
+### Import an app that is already in Intune
+
+For apps that were uploaded before this tool existed, in the portal or by a migration:
+
+```sh
+macpackager apps                                        # ids and names
+macpackager import <app id or exact name> projects/chrome [--name N] [--identifier I] [--prefix P]
+```
+
+The project gets the app's metadata, both Intune scripts, the icon and the assignments, and
+its recipe carries the `appId`, so `publish` updates that app. Importing changes nothing
+in Intune, and publishing the project unchanged sends Intune the values it already has.
+
+- **The installer does not come along.** Intune hands the package out to devices only. The
+  recipe's `source:` names a file in the project's `source/` folder that isn't there yet.
+  Until it is, `publish` updates metadata, scripts and assignments. Put the installer
+  there (or point `source:` at it) and `publish` uploads it as a new version of the same app.
+- **What a recipe can't hold is listed as a warning**, at the import and again at the first
+  publish: assignment filters, the intent `availableWithoutEnrollment`, targets other than
+  groups, All users and All devices, and icons that are neither PNG nor JPEG. This matters
+  because publishing replaces all assignments of the app with the recipe's list.
+- Categories, scope tags and the featured flag are neither imported nor touched by a publish.
+- Only apps of the type *macOS app (PKG)* can be imported. A DMG or line-of-business app
+  can't be updated as one; it needs a new app.
 
 ## Web UI
 
@@ -248,6 +274,12 @@ else the *Projects folder* setting, else `./projects` (see
   be resolved stops it, a warning is shown in the confirmation.
 - **+ New package:** choose or drop an installer, check the detected name, identifier,
   version and icon, create the project, then continue in the editor.
+- **Import from Intune…** lists the macOS PKG apps in the tenant (sign in first). An app that
+  is a project already links to it. **Import…** shows what the project would hold and what
+  doesn't fit into a recipe, asks for the name, folder and package identifier, and creates
+  the project. It starts as *Installer missing*: see
+  [Import an app that is already in Intune](#import-an-app-that-is-already-in-intune). To
+  ship a new version, choose the installer under **Edit → 1 Source**, save and **Publish**.
 
 It only listens on localhost. The printed link contains a one-time token for this run;
 other browser tabs or websites can't use the API without it. After updating macpackager,

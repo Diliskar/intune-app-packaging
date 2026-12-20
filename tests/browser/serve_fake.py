@@ -6,6 +6,8 @@ usage: serve_fake.py <projects dir> <port> <token>      (run with HOME set to a 
   sign-in (banner in the page) waits until $HOME/signin-done appears.
 - Groups "Mac - Devices", "Mac - Users", "Mac - Everything", "Mac - Empty",
   "Mac - Dynamic devices", "Mac - Pilot users" exist; publishing "works" without a tenant.
+- Intune holds three apps for "Import from Intune": Firefox (icon, both scripts, three
+  assignments, one of them with a filter), Slack (bare) and Zoom (never uploaded).
 - SLOW=<seconds> per uploaded block (to catch a publish in the act), SOURCE=config to make
   the projects folder follow Settings.
 """
@@ -26,7 +28,44 @@ MEMBERS = {"Mac - Devices": ["device"] * 14, "Mac - Users": ["user"] * 12, "Mac 
 NAMES = {v: k for k, v in G.items()}
 
 
-import os, threading
+import base64, os, struct, threading, zlib
+
+
+def _png(rgb, size=64):
+    """A one-colour PNG, so an imported icon is something to look at."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + bytes(rgb) * size for _ in range(size))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) \
+        + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def _b64(data): return base64.b64encode(data).decode()
+def _target(kind, group=None, filter_type="none"):
+    return {"@odata.type": f"#microsoft.graph.{kind}", "groupId": G.get(group),
+            "deviceAndAppManagementAssignmentFilterId": "f-1" if filter_type != "none" else None,
+            "deviceAndAppManagementAssignmentFilterType": filter_type}
+def _app(n, name, publisher, bundle, version, **over):
+    return {"@odata.type": "#microsoft.graph.macOSPkgApp", "id": f"{n}{n}{n}{n}{n}{n}{n}{n}-aaaa-bbbb-cccc-dddddddddddd",
+            "displayName": name, "publisher": publisher, "description": f"{name} for all Macs.\nManaged by IT.",
+            "primaryBundleId": bundle, "primaryBundleVersion": version, "fileName": f"{name}-{version}.pkg",
+            "committedContentVersion": "3", "publishingState": "published", "ignoreVersionDetection": False,
+            "lastModifiedDateTime": "2026-12-18T09:30:00Z", "isAssigned": True, "largeIcon": None,
+            "preInstallScript": None, "postInstallScript": None, "informationUrl": None, "privacyInformationUrl": None,
+            "owner": "", "developer": "", "notes": "",
+            "minimumSupportedOperatingSystem": {"v12_0": False, "v13_0": True, "v14_0": False}, "assignments": [], **over}
+APPS = {a["id"]: a for a in (
+    _app("b", "Firefox", "Mozilla", "org.mozilla.firefox", "134.0.2", owner="IT Workplace",
+         informationUrl="https://www.mozilla.org/firefox/",
+         largeIcon={"type": "image/png", "value": _b64(_png((230, 96, 0)))},
+         preInstallScript={"scriptContent": _b64(b"#!/bin/zsh\npkill -x firefox || true\nexit 0\n")},
+         postInstallScript={"scriptContent": _b64(b"#!/bin/zsh\necho installed\nexit 0\n")},
+         assignments=[{"intent": "required", "target": _target("groupAssignmentTarget", "Mac - Devices", "include")},
+                      {"intent": "available", "target": _target("allLicensedUsersAssignmentTarget")},
+                      {"intent": "required", "target": _target("exclusionGroupAssignmentTarget", "Mac - Pilot users")}]),
+    _app("c", "Slack", "Slack Technologies", "com.tinyspeck.slackmacgap", "4.41.105"),
+    _app("d", "Zoom", "Zoom Video Communications", "us.zoom.xos", "6.3.0", committedContentVersion=None,
+         publishingState="notPublished", fileName=None, isAssigned=False))}
 from macpackager.util import PackagingError
 HOME = Path(os.environ["HOME"])
 
@@ -88,8 +127,14 @@ class Graph:
             gid = path.split("/")[2].split("?")[0]
             if gid not in NAMES: raise self._err(404)
             return self._group(NAMES[gid])
+        if path.rsplit("/", 1)[-1] in APPS:
+            return {k: v for k, v in APPS[path.rsplit("/", 1)[-1]].items() if k != "assignments"}
         return {"id": path.rsplit("/", 1)[-1], "displayName": "Demo", "primaryBundleVersion": "1.0", "publishingState": "published",
                 "fileName": "Demo.pkg", "lastModifiedDateTime": "2026-12-20T18:00:00Z"}
+    def get_all(self, path):
+        if path.endswith("/assignments"): return list(APPS[path.split("/")[-2]]["assignments"])
+        time.sleep(float(os.environ.get("SLOW_LIST", "0")))
+        return [{**a, "largeIcon": None} for a in APPS.values()]       # as Graph does in a list
     def post(self, path, body):
         if path.endswith("/getByIds"): return {"value": [{"id": i, "displayName": NAMES[i]} for i in body["ids"] if i in NAMES]}
         if path.endswith("/files"): Graph.committed = False; return {"id": "f1"}

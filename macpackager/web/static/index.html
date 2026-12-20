@@ -108,7 +108,7 @@
         <ul class="projects">
           <template x-for="p in projects" :key="p.name">
             <li>
-              <button class="project" :class="{ active: selected === p.name && !wizard }" @click="open(p.name)">
+              <button class="project" :class="{ active: selected === p.name && !flow }" @click="open(p.name)">
                 <span class="project-icon">
                   <img x-show="p.has_icon" :src="`/api/macos/projects/${encodeURIComponent(p.name)}/icon`" alt="" loading="lazy">
                 </span>
@@ -123,9 +123,131 @@
           </template>
         </ul>
         <button class="new-package" :class="{ primary: !projects.length }" @click="newPackage()">+ New package</button>
+        <button class="new-package import" @click="importFromIntune()" title="Make a project from an app that is already in Intune">Import from Intune…</button>
       </aside>
 
       <section class="content">
+        <!-- ======================= import from Intune ======================= -->
+        <template x-if="importer">
+          <div class="wizard">
+            <div class="project-header">
+              <div class="project-title"><h1>Import from Intune</h1>
+                <p class="muted small status-msg">Make a project from a macOS app (PKG) that is already in Intune, to change or update it from here. Importing changes nothing in Intune.</p></div>
+              <div class="actions"><button @click="cancelImport()">Cancel</button></div>
+            </div>
+
+            <template x-if="importer.step === 'apps'">
+              <div class="card import-apps">
+                <template x-if="!$store.auth.signedIn">
+                  <div class="center-card">
+                    <p>Sign in to see the apps in Intune.</p>
+                    <button class="primary" :disabled="$store.auth.busy || !$store.auth.configured" @click="$store.auth.signIn()">Sign in</button>
+                    <p class="muted small" x-show="!$store.auth.configured">The Intune connection is not set up yet (Settings).</p>
+                  </div>
+                </template>
+                <template x-if="$store.auth.signedIn">
+                  <div>
+                    <div class="row">
+                      <input type="text" placeholder="Filter by name, publisher or bundle id" x-model="importer.filter" aria-label="Filter apps">
+                      <button class="small" :disabled="importer.loading === true" @click="importLoadApps()" title="Refresh">↻</button>
+                    </div>
+                    <p class="err-text" x-show="importer.error" x-text="importer.error"></p>
+                    <p class="muted" x-show="importer.loading && !importer.loaded"><span class="spinner"></span> Loading the apps from Intune…</p>
+                    <p class="muted" x-show="importer.loaded && importer.apps.length === 0">There are no macOS apps (PKG) in Intune.</p>
+                    <p class="muted" x-show="importer.apps.length > 0 && importApps.length === 0">No app matches the filter.</p>
+                    <table class="table" x-show="importApps.length > 0">
+                      <thead><tr><th>App</th><th>Version</th><th>Publisher</th><th></th></tr></thead>
+                      <tbody>
+                        <template x-for="a in importApps" :key="a.id">
+                          <tr>
+                            <td><span x-text="a.displayName"></span>
+                              <div class="mono small muted" x-text="a.primaryBundleId"></div></td>
+                            <td x-text="a.primaryBundleVersion || '—'"></td>
+                            <td x-text="a.publisher || '—'"></td>
+                            <td class="import-action">
+                              <template x-if="a.project">
+                                <button class="link" @click="importPick(a)" :title="'Already a project: open ' + a.project" x-text="'Open ' + a.project"></button>
+                              </template>
+                              <template x-if="!a.project">
+                                <button class="small" :disabled="importer.opening !== null" @click="importPick(a)"
+                                        x-text="importer.opening === a.id ? 'Reading…' : 'Import…'"></button>
+                              </template>
+                            </td>
+                          </tr>
+                        </template>
+                      </tbody>
+                    </table>
+                    <p class="muted small">Only apps of the type “macOS app (PKG)” are listed: other types (DMG, line-of-business) can't be updated as one.</p>
+                  </div>
+                </template>
+              </div>
+            </template>
+
+            <template x-if="importer.step === 'app' && importer.form">
+              <div class="cards wizard-details import-details">
+                <div class="card">
+                  <h3>In Intune</h3>
+                  <div class="row detected">
+                    <div class="big-icon"><img x-show="importer.app.icon" :src="importer.app.icon" alt=""></div>
+                    <div>
+                      <div x-text="importer.app.displayName"></div>
+                      <div class="muted small" x-text="[importer.app.publisher, importer.app.primaryBundleVersion].filter(Boolean).join(' · ')"></div>
+                    </div>
+                  </div>
+                  <dl>
+                    <dt>Package</dt>
+                    <dd class="mono small wrap" x-text="importer.app.has_package ? (importer.app.fileName || '—') : 'none uploaded yet'"></dd>
+                    <dt>Detection</dt>
+                    <dd><span class="mono small wrap" x-text="importer.app.primaryBundleId || '—'"></span> <span x-text="importer.app.primaryBundleVersion"></span></dd>
+                    <dt>Minimum macOS</dt><dd x-text="importer.app.minimumOS"></dd>
+                    <dt>Description</dt><dd class="wrap import-description" x-text="importer.app.description || '—'"></dd>
+                    <dt>Scripts, icon</dt><dd x-text="importExtras"></dd>
+                    <dt>Assignments</dt>
+                    <dd>
+                      <span class="muted" x-show="importer.app.assignments.length === 0">none</span>
+                      <template x-for="(a, i) in importer.app.assignments" :key="i">
+                        <div><span x-text="a.intent"></span>: <span x-text="importTarget(a)"></span></div>
+                      </template>
+                    </dd>
+                  </dl>
+                </div>
+
+                <div class="card form">
+                  <h3>Project</h3>
+                  <template x-if="importer.app.warnings.length > 0">
+                    <div class="note warn-note small import-warnings">
+                      <strong>Not everything fits into a recipe:</strong>
+                      <ul>
+                        <template x-for="(w, i) in importer.app.warnings" :key="i"><li x-text="w"></li></template>
+                      </ul>
+                    </div>
+                  </template>
+                  <label class="field"><span>Name</span>
+                    <input type="text" x-model="importer.form.name" @input="importNameChanged()">
+                    <small>Used for the package file name. The name in Company Portal stays “<span x-text="importer.app.displayName"></span>”.</small></label>
+                  <div class="field-row">
+                    <label class="field"><span>Project folder</span>
+                      <input type="text" class="mono" x-model="importer.form.folder" @input="importer.folderTouched = true" :class="{ invalid: importFolderTaken }">
+                      <small x-text="importFolderTaken ? 'A project with this folder name already exists.' : (info?.projects_dir || '') + '/' + importer.form.folder"></small></label>
+                    <label class="field"><span>Package identifier</span>
+                      <input type="text" class="mono" x-model="importer.form.identifier" @input="importer.identifierTouched = true">
+                      <small>For packages built here. Prefix <code x-text="importer.app.prefix"></code> (change it in Settings).</small></label>
+                  </div>
+                  <p class="note small" x-show="importer.app.has_package">Intune doesn't hand the installer out, so the project starts without one.
+                    <strong>Publish</strong> then updates metadata, scripts and assignments only. To upload a new version,
+                    choose the installer under <strong>Edit → 1 Source</strong>.</p>
+                  <p class="note small" x-show="!importer.app.has_package">This app has no package in Intune yet. Choose the installer under
+                    <strong>Edit → 1 Source</strong> before the first <strong>Publish</strong>.</p>
+                  <div class="row">
+                    <button @click="importBack()">Back</button>
+                    <button class="primary push" :disabled="!importValid || importer.creating === true" @click="importCreate()">Import</button>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </template>
+
         <!-- ======================= new-package wizard ======================= -->
         <template x-if="wizard">
           <div class="wizard">
@@ -225,11 +347,11 @@
           </div>
         </template>
 
-        <template x-if="!wizard && detailError">
+        <template x-if="!flow && detailError">
           <div class="card error-card"><strong>Could not load project.</strong> <span x-text="detailError"></span></div>
         </template>
 
-        <template x-if="!wizard && detail">
+        <template x-if="!flow && detail">
           <div>
             <!-- header -->
             <div class="project-header">
@@ -275,6 +397,14 @@
 
             <template x-if="detail.error">
               <div class="card error-card"><strong>Invalid recipe:</strong> <span x-text="detail.error"></span></div>
+            </template>
+            <template x-if="!editing && detail.import_warnings?.length > 0">
+              <div class="note warn-note import-warnings">
+                <strong>Imported from Intune. Not everything fits into a recipe; check this before the first Publish:</strong>
+                <ul>
+                  <template x-for="(w, i) in detail.import_warnings" :key="i"><li x-text="w"></li></template>
+                </ul>
+              </div>
             </template>
 
             <!-- ======================= edit mode ======================= -->
@@ -563,7 +693,8 @@
                     <dt>Installer</dt>
                     <dd><span class="mono" x-text="detail.source.name"></span>
                       <span class="pill err" x-show="!detail.source.exists">missing</span>
-                      <button class="small" x-show="!detail.source.exists" @click="startEdit()">Choose it again…</button></dd>
+                      <button class="small" x-show="!detail.source.exists" @click="startEdit()"
+                              x-text="detail.state?.imported && !detail.state?.fingerprint ? 'Choose the installer…' : 'Choose it again…'"></button></dd>
                     <dt>Type</dt>
                     <dd x-text="{dmg: 'Disk image (.dmg)', pkg: 'Installer package (.pkg)', app: 'Application (.app)'}[detail.source.kind] || '—'"></dd>
                     <dt x-show="detail.source.size">Size</dt>
@@ -675,7 +806,9 @@
                 <dl>
                   <dt>Signing</dt><dd x-text="signingLabel"></dd>
                   <dt>Last upload</dt>
-                  <dd x-text="detail.state?.updated ? fmt.ago(detail.state.updated) + (detail.state.pkg ? ' · ' + detail.state.pkg : '') : 'never'"></dd>
+                  <dd x-text="detail.state?.updated ? fmt.ago(detail.state.updated) + (detail.state.pkg ? ' · ' + detail.state.pkg : '') : (detail.state?.imported ? 'none from this project' : 'never')"></dd>
+                  <dt x-show="detail.state?.imported">Imported</dt>
+                  <dd x-show="detail.state?.imported" x-text="fmt.ago(detail.state?.imported?.at) + (detail.state?.updated ? '' : (detail.state?.pkg ? ' · in Intune: ' + detail.state.pkg : ''))"></dd>
                 </dl>
                 <table class="table" x-show="detail.dist?.length">
                   <thead><tr><th>Built package</th><th>Size</th><th>Built</th></tr></thead>
@@ -695,7 +828,7 @@
           </div>
         </template>
 
-        <template x-if="!wizard && !detail && !detailError && !loading && projects.length">
+        <template x-if="!flow && !detail && !detailError && !loading && projects.length">
           <p class="muted">Select a project.</p>
         </template>
       </section>

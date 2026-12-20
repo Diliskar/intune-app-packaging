@@ -56,6 +56,8 @@ function macosView() {
 
     // new-package wizard (M4)
     wizard: null,           // {step: source|inspect|details, ...}
+    // import from Intune (phase 2)
+    importer: null,         // {step: apps|app, apps, filter, app (preview), form, ...}
 
     async init() {
       await this.loadProjects();
@@ -64,7 +66,7 @@ function macosView() {
       const first = this.projects.find((p) => p.name === saved) || this.projects[0];
       if (first) await this.open(first.name);
       bus.addEventListener("job-finished", (ev) => this.onJobFinished(ev.detail));
-      bus.addEventListener("auth-changed", () => this.loadLive());
+      bus.addEventListener("auth-changed", () => { this.loadLive(); if (this.importer?.step === "apps") this.importLoadApps(); });
       bus.addEventListener("projects-dir-changed", () => this.onProjectsDirChanged());
       // Back after an interruption: what is on screen may be stale (an open edit is left alone).
       bus.addEventListener("server-back", () => { this.loadProjects(); if (!this.editing) this.loadDetail(); });
@@ -78,7 +80,7 @@ function macosView() {
 
     // Settings switched to another projects folder: nothing on screen belongs to it.
     async onProjectsDirChanged() {
-      Object.assign(this, { editing: false, wizard: null, selected: null, detail: null, detailError: null,
+      Object.assign(this, { editing: false, wizard: null, importer: null, selected: null, detail: null, detailError: null,
                             script: null, intune: null, intuneError: null, projects: [], loading: true });
       await this.loadProjects();
       if (this.projects[0]) await this.open(this.projects[0].name);
@@ -96,10 +98,11 @@ function macosView() {
     },
 
     async open(name) {
-      if (name === this.selected && !this.wizard) return;
+      if (name === this.selected && !this.flow) return;
       if (this.editing && this.dirty && !confirm("Discard unsaved changes?")) return;
       this.editing = false;
       this.wizard = null;
+      this.importer = null;
       this.selected = name;
       this.script = null;
       this.showYaml = false;
@@ -146,6 +149,8 @@ function macosView() {
     },
 
     // -- derived ---------------------------------------------------------------------
+    // The wizard or the import has the content area: the open project is not shown.
+    get flow() { return !!(this.wizard || this.importer); },
     get recipe() { return this.detail?.recipe || {}; },
     get intuneCfg() { return this.recipe.intune || {}; },
     get assignments() { return this.intuneCfg.assignments || []; },
@@ -156,7 +161,7 @@ function macosView() {
     },
     get passthrough() {
       const d = this.detail;
-      return d && d.source?.kind === "pkg" && !d.files?.length && !d.scripts?.preinstall && !d.scripts?.postinstall;
+      return d && d.source?.kind === "pkg" && d.source.exists !== false && !d.files?.length && !d.scripts?.preinstall && !d.scripts?.postinstall;
     },
     get signingLabel() {
       const s = this.detail?.signing;
@@ -248,6 +253,8 @@ function macosView() {
           return;
         }
         warnings = [...new Set(results.filter((r) => r.level === "warning").map((r) => r.message))];
+        // The first publish of an imported project: what the recipe could not take over.
+        warnings = [...(d.import_warnings || []).map((w) => `Imported from Intune: ${w}`), ...warnings];
       } finally {
         this.preflighting = false;
       }
@@ -298,6 +305,7 @@ function macosView() {
       if (this.editing && this.dirty && !confirm("Discard unsaved changes?")) return;
       this.editing = false;
       this.draft = null;
+      this.importer = null;
       this.wizard = { step: "source", error: null, upload: null, info: null, form: null,
                       folderTouched: false, identifierTouched: false, displayTouched: false, creating: false, dropActive: false };
     },
@@ -393,18 +401,116 @@ function macosView() {
           source_path: info.uploaded ? null : info.source, incoming_id: info.incoming_id, copy_source: f.copy_source,
         });
         this.wizard = null;
-        await this.loadProjects();
-        this.selected = detail.name;
-        try { localStorage.setItem("macpkg.macos.project", detail.name); } catch { /* ignore */ }
-        this.detail = detail;
-        this.detailError = null;
-        this.iconBust = Date.now();
+        await this.showCreated(detail);
         Alpine.store("toast").show(`Created ${detail.name}. Add files, scripts and assignments, then Save.`, "ok", 7000);
         await this.startEdit();
         this.tab = "payload";
       } catch (e) {
         Alpine.store("toast").error(e.message);
         if (this.wizard) this.wizard.creating = false;
+      }
+    },
+
+    // A project the server has just made (wizard, import): list it and show it.
+    async showCreated(detail) {
+      await this.loadProjects();
+      this.selected = detail.name;
+      try { localStorage.setItem("macpkg.macos.project", detail.name); } catch { /* ignore */ }
+      Object.assign(this, { detail, detailError: null, iconBust: Date.now(), script: null, showYaml: false,
+                            forceUpload: false, sign: "default" });
+    },
+
+    // -- import from Intune (phase 2) ----------------------------------------------------
+    // apps: the tenant's macOS PKG apps -> app: what a project made from one would hold -> the project.
+    async importFromIntune() {
+      if (this.editing && this.dirty && !confirm("Discard unsaved changes?")) return;
+      this.editing = false;
+      this.draft = null;
+      this.cancelWizard();
+      this.importer = { step: "apps", apps: [], loaded: false, loading: false, error: null, filter: "", opening: null,
+                        app: null, form: null, folderTouched: false, identifierTouched: false, creating: false };
+      await this.importLoadApps();
+    },
+    cancelImport() { this.importer = null; },
+    async importLoadApps() {
+      const im = this.importer;
+      if (!im || !Alpine.store("auth").signedIn) return;
+      Object.assign(im, { loading: true, error: null });
+      try {
+        const apps = await api.get("/api/macos/apps");
+        if (this.importer === im) Object.assign(im, { apps, loaded: true });
+      } catch (e) {
+        // Signed out meanwhile: the view says so itself.
+        if (this.importer === im && e.code !== "not_signed_in") im.error = e.message;
+      } finally {
+        if (this.importer === im) im.loading = false;
+      }
+    },
+    get importApps() {
+      const im = this.importer;
+      if (!im) return [];
+      const q = im.filter.trim().toLowerCase();
+      if (!q) return im.apps;
+      return im.apps.filter((a) => [a.displayName, a.publisher, a.primaryBundleId].some((v) => String(v || "").toLowerCase().includes(q)));
+    },
+    async importPick(app) {
+      const im = this.importer;
+      if (app.project) return this.open(app.project);
+      Object.assign(im, { opening: app.id, error: null });
+      try {
+        const preview = await api.get(`/api/macos/apps/${encodeURIComponent(app.id)}`);
+        if (this.importer !== im) return;
+        Object.assign(im, { step: "app", app: preview, form: { ...preview.suggested }, folderTouched: false, identifierTouched: false });
+      } catch (e) {
+        if (this.importer === im) im.error = e.message;
+      } finally {
+        if (this.importer === im) im.opening = null;
+      }
+    },
+    importBack() {
+      Object.assign(this.importer, { step: "apps", app: null, form: null });
+      this.importLoadApps();
+    },
+    importNameChanged() {
+      const im = this.importer, f = im.form;
+      if (!im.folderTouched) f.folder = this.wizardSlug(f.name);
+      if (!im.identifierTouched) f.identifier = `${im.app.prefix}.${this.wizardSlug(f.name)}`;
+    },
+    importTarget(a) {
+      return (a.exclude ? "not " : "") + ({ allDevices: "All devices", allUsers: "All users" }[a.group] || a.name || a.group);
+    },
+    // What comes along besides the metadata, in words.
+    get importExtras() {
+      const app = this.importer?.app;
+      if (!app) return "";
+      const scripts = [app.scripts.pre && "pre-install", app.scripts.post && "post-install"].filter(Boolean);
+      return [scripts.length ? `Intune ${scripts.join(" and ")} script${scripts.length > 1 ? "s" : ""}` : "no Intune scripts",
+              app.icon ? "icon" : "no icon"].join(", ");
+    },
+    get importFolderTaken() {
+      const f = this.importer?.form;
+      return !!f && this.projects.some((p) => p.name.toLowerCase() === f.folder.trim().toLowerCase());
+    },
+    get importValid() {
+      const f = this.importer?.form;
+      return !!f && !!f.name.trim() && /^[A-Za-z0-9][A-Za-z0-9._ -]*$/.test(f.folder.trim()) && !this.importFolderTaken
+        && /^[A-Za-z0-9-]+(\.[A-Za-z0-9_-]+)+$/.test(f.identifier.trim());
+    },
+    async importCreate() {
+      const im = this.importer, f = im.form;
+      im.creating = true;
+      try {
+        const detail = await api.post("/api/macos/import",
+          { app_id: im.app.id, folder: f.folder.trim(), name: f.name.trim(), identifier: f.identifier.trim() });
+        this.importer = null;
+        await this.showCreated(detail);
+        const n = detail.import_warnings?.length || 0;
+        if (n) Alpine.store("toast").show(`Imported ${detail.name}. ${n} thing${n > 1 ? "s" : ""} could not be taken over: see the note in the project.`, "warn", 12000);
+        else Alpine.store("toast").show(`Imported ${detail.name}. Nothing was changed in Intune.`, "ok", 7000);
+        this.loadLive();
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+        if (this.importer === im) im.creating = false;
       }
     },
 

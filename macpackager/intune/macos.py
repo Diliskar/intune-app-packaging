@@ -13,8 +13,9 @@ from typing import Callable, Optional, Tuple
 from ..builder import BuildResult
 from ..events import ProgressLike, as_reporter
 from ..project import ICON_TYPES, IntuneSettings
-from .content import APPS, assign, upload_content
-from .graph import GraphClient
+from ..util import PackagingError
+from .content import APPS, GUID, assign, upload_content
+from .graph import GraphClient, GraphError
 
 CAST = "microsoft.graph.macOSPkgApp"
 
@@ -122,4 +123,33 @@ def update_metadata(graph: GraphClient, settings: IntuneSettings, progress: Prog
 
 
 def list_pkg_apps(graph: GraphClient) -> list:
+    """The tenant's macOS PKG apps. Note: `largeIcon` is always null in a list answer."""
     return graph.get_all(f"{APPS}?$filter=isof('{CAST}')")
+
+
+def get_app(graph: GraphClient, app_id: str) -> dict:
+    """One macOS PKG app as Intune has it (icon and scripts included), its assignments under "assignments"."""
+    try:
+        app = graph.get(f"{APPS}/{app_id}")
+    except GraphError as exc:
+        if exc.status == 404:
+            raise PackagingError(f"no app with the id {app_id} in Intune") from exc
+        raise
+    kind = str(app.get("@odata.type", "")).rsplit(".", 1)[-1]
+    if kind != CAST.rsplit(".", 1)[-1]:
+        raise PackagingError(f"'{app.get('displayName')}' is a {kind or 'different kind of app'}, not a macOS app "
+                             "(PKG): only macOSPkgApp can be imported and updated")
+    app["assignments"] = graph.get_all(f"{APPS}/{app_id}/assignments")
+    return app
+
+
+def find_app(graph: GraphClient, ref: str) -> str:
+    """The id of a macOS PKG app, given its id or its (unique) display name."""
+    ref = ref.strip()
+    if GUID.match(ref):
+        return ref
+    matches = [a for a in list_pkg_apps(graph) if str(a.get("displayName", "")).casefold() == ref.casefold()]
+    if len(matches) != 1:
+        found = "no macOS PKG app" if not matches else f"{len(matches)} macOS PKG apps"
+        raise PackagingError(f"{found} named '{ref}' in Intune: use the app id (macpackager apps)")
+    return matches[0]["id"]

@@ -243,7 +243,7 @@ first (`intune/groups.py`).
 **Publish**, with a live log streamed from the engine. When it finishes: a link to the
 app in the Intune portal and the `appId` saved to the recipe.
 
-## 6. Update flow (phase 2, next session)
+## 6. Update flow (phase 2)
 
 ```
 Projects ▸ Firefox ▸ [Update…]
@@ -253,10 +253,26 @@ Projects ▸ Firefox ▸ [Update…]
   4. PATCH primaryBundleVersion/includedApps, optionally change assignments
 ```
 The engine already supports this when `intune.appId` is set: it PATCHes the metadata
-and uploads a new content version. Still to do for phase 2:
-- **"Import from Intune"**: pick any existing `macOSPkgApp` (`macpackager apps`) and
-  generate a project from it. That covers apps uploaded before this tool existed and
-  those migrated from JAMF.
+and uploads a new content version.
+
+**Done (session 5): "Import from Intune"** (`importer.py`, `macpackager import`, the
+*Import from Intune…* view). Decisions:
+- The package can't be downloaded, so an imported project has no installer. It reuses the
+  missing-installer path of M5: the state file records the app's package as uploaded
+  (no fingerprint), Publish updates metadata and assignments, and the first Publish with an
+  installer uploads a new content version.
+- Publishing an imported project unchanged must send Intune what it already has (tested as a
+  round trip through `metadata_body` and `assignment_body`).
+- What a recipe can't hold (assignment filters, other intents and targets, other icon
+  types) is a warning, kept in the state file until the first Publish, never dropped
+  silently: `/assign` replaces all assignments.
+- Only `macOSPkgApp`. `macOSDmgApp` and `macOSLobApp` are a different Graph type and can't
+  be updated as a PKG app; bringing those over means creating a new app. Decided with the
+  user (2026-12-20): no import for those types, because all apps are migrated once anyway.
+
+Still to do for phase 2:
+- A guided **Update…** flow (the steps above as one path: drop the new installer, see the
+  version change, publish). Today it is Edit → Source → Save → Publish.
 - Version history and rollback by keeping the previous dist pkg per version.
 - Assignment changes shown as a diff before they're applied.
 - Optionally, *supersedence-like* behaviour: Intune has no macOS supersedence, so
@@ -268,7 +284,7 @@ and uploads a new content version. Still to do for phase 2:
 |---|---|
 | **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
 | 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M5 done (section 5). |
-| 2 | Update existing apps, import from Intune, version history. |
+| 2 | Update existing apps, import from Intune (done), version history. |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
 

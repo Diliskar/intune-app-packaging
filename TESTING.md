@@ -212,7 +212,37 @@ The user confirmed on 2026-12-20 that the session 3 setup and sign-in work in th
 Which of the banner actions (switching method, Cancel) and the read-only environment
 fields were tried was not recorded, so treat those as unit-tested only until checked.
 
-## 12. Still open in the tenant
+Import from Intune has its own list in section 12.
+
+## 12. Import from Intune (phase 2, session 5)
+
+Checked on 2026-12-20. `[x]` = seen working; where it says *pretend Graph*, in headless
+Chrome against `tests/browser/serve_fake.py`, not the tenant.
+- [x] Tenant, read-only: `GET mobileApps/{id}` and `/assignments` answer as `importer.py`
+      expects (scripts as base64 `scriptContent`, `largeIcon` only on the single GET,
+      `minimumSupportedOperatingSystem` flags up to `v27_0`, group and All users targets with
+      filter type `none`).
+- [x] Tenant, read-only: `macpackager import` of Rectangle and of Google Chrome into a scratch
+      folder. Scripts and icon are byte-identical to the ones the project was published from.
+- [x] Pretend Graph: app list, filter, preview (icon, scripts, assignments with group names,
+      warnings), name → folder and identifier, invalid identifier disables **Import**.
+- [x] Pretend Graph: the imported project opens as *Installer missing* with the note about what
+      was not taken over; Build is disabled; **Publish** lists that note in its confirmation,
+      sends metadata and assignments only, and the note is gone afterwards.
+- [x] Pretend Graph: **Edit → 1 Source → Upload…** a new pkg → Save → *Changed* → **Publish**
+      uploads a new content version to the same app → *Published*, new version.
+- [x] Pretend Graph: an imported app is shown as **Open <project>** in the list; session expired
+      while the list is open → sign-in prompt, list back after the sign-in; unsaved edits are
+      asked about first; narrow window and light mode.
+- [ ] Tenant: **Publish** of an imported project without changes (expect: nothing differs in
+      Intune afterwards, `lastModifiedDateTime` aside), then with a changed description.
+- [ ] Tenant: an imported app with a new installer → new content version on the same app,
+      installs on the test Mac.
+- [ ] Tenant: an app with an assignment filter, to see the warning with real data.
+- [ ] An app that was uploaded in the Intune portal (not by this tool): does its `fileName`
+      match the vendor pkg, so that dropping the file into `source/` is enough?
+
+## 13. Still open in the tenant
 - [ ] A vendor pkg **with** an added file (re-wrapped; vendor signature is dropped).
 - [ ] A pkg without any `.app` (config-only): what Intune reports as installed.
 - [ ] `uninstall` intent, and `available` to All users / a user group.

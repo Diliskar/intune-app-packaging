@@ -12,7 +12,8 @@ from .builder import BuildResult, build
 from .config import load_config, resolve_signing_identity
 from .events import ProgressLike, Reporter, as_reporter
 from .project import Project
-from .state import load_state, package_fingerprint, package_fingerprint_cached, save_contents, save_state
+from .state import (import_warnings, load_state, package_fingerprint, package_fingerprint_cached, save_contents,
+                    save_state)
 from .util import PackagingError
 
 
@@ -111,6 +112,7 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
       assignments only (no build, no new content version), unless force_upload.
     - Installer file gone, but the app has an upload on record: the same, with a warning.
       Changing a description or an assignment must not need the installer again.
+      (An imported project starts like this: importer.py.)
     - Otherwise: build, upload a new content version, then metadata + assignments.
     """
     from .intune.macos import publish, update_metadata
@@ -126,6 +128,10 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
     fingerprint = package_fingerprint(project, identity) if have_installer else None
     graph.token_provider()  # sign in before the (possibly long) build
     warnings = check_assignments(project, graph, reporter)
+    # First publish of an imported project: say once more what the recipe could not take over.
+    for message in import_warnings(project):
+        warnings.append(f"imported from Intune: {message}")
+        reporter.warn(warnings[-1])
 
     if not have_installer or (not force_upload and not needs_upload(project, sign)):
         state = load_state(project)

@@ -518,6 +518,148 @@ const toasts = () => stores.toast.items.map((t) => [t.kind, t.message]);
 
 # A browser's network for the real api.js: fetch answers from `routes`, or fails while `net.down`;
 # EventSource objects are kept in `sources` so a test can interrupt them.
+@unittest.skipUnless(JSC.exists(), "JavaScriptCore (jsc) not available")
+class ImportViewTest(unittest.TestCase):
+    """Import from Intune in the macOS view: app list, preview, project."""
+
+    DETAIL = MacosViewTest.DETAIL
+    run_js = MacosViewTest.run_js
+
+    SETUP = """
+  const APPS = [{ id: "a1", displayName: "Rectangle", publisher: "Knollsoft", primaryBundleId: "com.knollsoft.Rectangle", project: "demo" },
+                { id: "a2", displayName: "Google Chrome", publisher: "Google LLC", primaryBundleId: "com.google.Chrome", project: null }];
+  const PREVIEW = { id: "a2", displayName: "Google Chrome", prefix: "com.contoso.pkg", icon: null, scripts: { pre: true, post: false },
+                    assignments: [{ intent: "required", group: "g1", exclude: true, name: "Mac - Kiosk" }, { intent: "available", group: "allUsers", exclude: false, name: null }],
+                    warnings: [], suggested: { name: "Google Chrome", folder: "googlechrome", identifier: "com.contoso.pkg.googlechrome" } };
+  const gets = [];
+  let appsAnswer = () => APPS;
+  api.get = async (url) => {
+    gets.push(url);
+    if (url === "/api/macos/apps") return JSON.parse(JSON.stringify(await appsAnswer()));
+    if (url.startsWith("/api/macos/apps/")) return JSON.parse(JSON.stringify(PREVIEW));
+    if (url === "/api/macos/projects") return [{ name: "demo" }, { name: "chrome" }];
+    return JSON.parse(JSON.stringify(server));
+  };
+  view.projects = [{ name: "demo" }];
+"""
+
+    def test_list_filter_and_preview(self):
+        r = self.run_js(self.SETUP + """
+  await view.importFromIntune();
+  const listed = view.importApps.map((a) => a.id);
+  view.importer.filter = " google ";
+  const filtered = view.importApps.map((a) => a.id);
+  view.importer.filter = "KNOLLSOFT.rect";
+  const byBundle = view.importApps.map((a) => a.id);
+  await view.importPick(APPS[1]);
+  const im = view.importer;
+  const first = { step: im.step, form: { ...im.form }, extras: view.importExtras, targets: im.app.assignments.map((a) => view.importTarget(a)),
+                  valid: view.importValid, taken: view.importFolderTaken, flow: view.flow };
+  im.form.name = "Chrome Beta";
+  view.importNameChanged();
+  const renamed = { ...im.form };
+  im.form.folder = "demo"; im.folderTouched = true;
+  const taken = [view.importFolderTaken, view.importValid];
+  im.form.name = "Chrome";
+  view.importNameChanged();
+  const kept = { ...im.form };
+  im.form.folder = "chrome"; im.form.identifier = "nodots";
+  const badId = view.importValid;
+  view.importBack();
+  return { listed, filtered, byBundle, first, renamed, taken, kept, badId, back: [view.importer.step, view.importer.form], gets };
+""")
+        self.assertEqual((r["listed"], r["filtered"], r["byBundle"]), (["a1", "a2"], ["a2"], ["a1"]))
+        self.assertEqual(r["first"], {
+            "step": "app", "form": {"name": "Google Chrome", "folder": "googlechrome", "identifier": "com.contoso.pkg.googlechrome"},
+            "extras": "Intune pre-install script, no icon", "targets": ["not Mac - Kiosk", "All users"],
+            "valid": True, "taken": False, "flow": True})
+        self.assertEqual(r["renamed"], {"name": "Chrome Beta", "folder": "chromebeta", "identifier": "com.contoso.pkg.chromebeta"})
+        self.assertEqual(r["taken"], [True, False])
+        self.assertEqual(r["kept"], {"name": "Chrome", "folder": "demo", "identifier": "com.contoso.pkg.chrome"})
+        self.assertFalse(r["badId"])
+        self.assertEqual(r["back"], ["apps", None])
+        self.assertEqual(r["gets"], ["/api/macos/apps", "/api/macos/apps/a2", "/api/macos/apps"])
+
+    def test_import_shows_the_project(self):
+        r = self.run_js(self.SETUP + """
+  api.post = async (url, body) => { posts.push([url, body]); return { name: "chrome", app_id: "a2", import_warnings: ["a filter"], recipe: {} }; };
+  view.loadLive = () => {};
+  await view.importFromIntune();
+  await view.importPick(APPS[1]);
+  view.importer.form.folder = " chrome ";
+  await view.importCreate();
+  return { posts, importer: view.importer, selected: view.selected, detail: view.detail.name, flow: view.flow,
+           projects: view.projects.map((p) => p.name), toasts: toasts() };
+""")
+        self.assertEqual(r["posts"], [["/api/macos/import", {"app_id": "a2", "folder": "chrome", "name": "Google Chrome",
+                                                             "identifier": "com.contoso.pkg.googlechrome"}]])
+        self.assertEqual((r["importer"], r["selected"], r["detail"], r["flow"], r["projects"]),
+                         (None, "chrome", "chrome", False, ["demo", "chrome"]))
+        self.assertEqual(r["toasts"], [["warn", "Imported chrome. 1 thing could not be taken over: see the note in the project."]])
+
+    def test_a_refused_import_stays_on_the_form(self):
+        r = self.run_js(self.SETUP + """
+  api.post = async () => { throw new Error("a project folder named 'chrome' already exists"); };
+  await view.importFromIntune();
+  await view.importPick(APPS[1]);
+  await view.importCreate();
+  return { step: view.importer.step, creating: view.importer.creating, toasts: toasts(), selected: view.selected };
+""")
+        self.assertEqual(r, {"step": "app", "creating": False, "selected": "demo",
+                             "toasts": [["err", "a project folder named 'chrome' already exists"]]})
+
+    def test_an_app_that_is_a_project_already_opens_it(self):
+        r = self.run_js(self.SETUP + """
+  view.loadLive = () => {};
+  view.selected = "other";
+  await view.importFromIntune();
+  await view.importPick(APPS[0]);
+  return { importer: view.importer, selected: view.selected, gets };
+""")
+        self.assertEqual((r["importer"], r["selected"]), (None, "demo"))
+        self.assertEqual(r["gets"], ["/api/macos/apps", "/api/macos/projects/demo"])
+
+    def test_signed_out_and_answers_that_come_too_late(self):
+        r = self.run_js(self.SETUP + """
+  stores.auth.signedIn = false;
+  await view.importFromIntune();
+  const signedOut = { gets: gets.length, loading: view.importer.loading, loaded: view.importer.loaded };
+  stores.auth.signedIn = true;
+  let answer;
+  appsAnswer = () => new Promise((resolve) => { answer = resolve; });
+  const loading = view.importLoadApps();
+  const during = view.importer.loading;
+  view.cancelImport();
+  answer(APPS);
+  await loading;
+  const cancelled = view.importer;
+  appsAnswer = () => { const e = new Error("Graph is throttling"); throw e; };
+  await view.importFromIntune();
+  const failed = { error: view.importer.error, loading: view.importer.loading, loaded: view.importer.loaded };
+  view.wizard = { step: "source" };
+  appsAnswer = () => APPS;
+  await view.importFromIntune();
+  return { signedOut, during, cancelled, failed, wizard: view.wizard, apps: view.importer.apps.length };
+""")
+        self.assertEqual(r["signedOut"], {"gets": 0, "loading": False, "loaded": False})
+        self.assertEqual((r["during"], r["cancelled"]), (True, None))
+        self.assertEqual(r["failed"], {"error": "Graph is throttling", "loading": False, "loaded": False})
+        self.assertEqual((r["wizard"], r["apps"]), (None, 2))
+
+    def test_first_publish_repeats_what_was_not_taken_over(self):
+        r = self.run_js("""
+  view.detail.app_id = "a1";
+  view.detail.import_warnings = ["the required assignment to 'Mac - Pilot' uses an assignment filter (include)."];
+  checkResult = [result({}), result({})];
+  confirmAnswer = false;
+  await view.publish();
+  return { confirms, published: published() };
+""")
+        self.assertIn("Warning:\n• Imported from Intune: the required assignment to 'Mac - Pilot' uses an assignment filter", r["confirms"][0])
+        self.assertTrue(r["confirms"][0].endswith("Publish anyway?"))
+        self.assertEqual(r["published"], 0)
+
+
 NETWORK_STUBS = """
 const net = { down: false }, routes = {}, requests = [], sources = [];
 const fetch = async (url, opts) => {

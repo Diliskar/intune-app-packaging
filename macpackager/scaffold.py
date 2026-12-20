@@ -61,7 +61,8 @@ intune:
   #    group: "Mac - Pilot"      # group name or object id, or allDevices / allUsers
 """
 
-_PLAIN = re.compile(r"^[A-Za-z0-9/~][A-Za-z0-9 ._/()+,@~-]*$")
+# Plain scalars start with a letter (or a path): "12:30", "0x1F" or "1_000" would be read as numbers.
+_PLAIN = re.compile(r"^[A-Za-z/~][A-Za-z0-9 ._/()+,@~-]*$")
 _YAML_SPECIAL = re.compile(r"^(true|false|yes|no|on|off|null|~|[-+]?[0-9][0-9._eE+-]*)$", re.I)
 
 

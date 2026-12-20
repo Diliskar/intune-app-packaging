@@ -9,6 +9,8 @@ Format rules kept on write (see HANDOVER.md):
   - files[].mode is always a quoted string ("0644"); unquoted YAML octal is ambiguous
   - minimumOS / version / group values are quoted strings (13.0 would become a float)
   - empty `files` / `assignments` are written as `files:` (null), never `[]`
+  - a string that YAML 1.1 reads as something else (yes, no, on, 12:30, 010) is quoted:
+    ruamel writes YAML 1.2, where those are plain strings, but recipes are read with PyYAML
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, List, Optional
 
+import yaml
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
@@ -49,6 +52,14 @@ def _yaml() -> YAML:
     return y
 
 
+_YAML11 = yaml.resolver.Resolver()
+
+
+def _reads_as_string(value: str) -> bool:
+    """Would load_project (PyYAML, YAML 1.1) read the plain scalar `value` as a string?"""
+    return _YAML11.resolve(yaml.ScalarNode, value, (True, False)) == "tag:yaml.org,2002:str"
+
+
 def _generic(path: tuple) -> tuple:
     """('files', 0, 'mode') -> ('files', '*', 'mode')"""
     return tuple("*" if isinstance(p, int) else p for p in path)
@@ -72,6 +83,8 @@ def _convert(value: Any, path: tuple) -> Any:
         return seq
     if g in QUOTED and value is not None and not isinstance(value, bool):
         return DoubleQuotedScalarString(str(value))
+    if isinstance(value, str) and "\n" not in value and not _reads_as_string(value):
+        return DoubleQuotedScalarString(value)
     return value
 
 

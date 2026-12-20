@@ -106,6 +106,13 @@ select { font: inherit; color: var(--text); background: var(--surface); border: 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); flex: none; }
 .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.err { background: var(--err); }
 .new-package { margin: 8px; }
+.new-package.import { margin-top: 0; }
+.import-apps .row { margin-bottom: 8px; }
+.import-details { grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr); }
+@media (max-width: 900px) { .import-details { grid-template-columns: minmax(0, 1fr); } }
+.import-action { text-align: right; white-space: nowrap; }
+.import-description { max-height: 7.5em; overflow: auto; white-space: pre-wrap; }
+.import-warnings ul { margin: 4px 0 0; padding-left: 18px; }
 .spinner { width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -207,7 +214,7 @@ input.invalid { border-color: var(--err); }
 .form.dropping { outline: 2px dashed var(--accent); outline-offset: -6px; background: var(--accent-soft); }
 .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
 .field > span { font-weight: 550; font-size: 13px; }
-.field small, .check small { color: var(--muted); font-size: 12px; display: block; }
+.field small, .check small { color: var(--muted); font-size: 12px; display: block; overflow-wrap: anywhere; }
 .field.check { flex-direction: row; align-items: flex-start; gap: 8px; padding-top: 22px; }
 .field-row { display: flex; gap: 14px; flex-wrap: wrap; }
 .field-row > .field { min-width: 220px; }

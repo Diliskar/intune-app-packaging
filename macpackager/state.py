@@ -73,6 +73,30 @@ def save_state(project: Project, **values) -> None:
     (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
 
 
+def save_import(project: Project, app_id: str, content_version: Optional[str], version: Optional[str],
+                pkg: Optional[str], warnings: Optional[list] = None) -> None:
+    """The project was made from an app that is already in Intune (importer.py).
+
+    Its package counts as uploaded, so a publish without the installer still updates metadata
+    and assignments. There is no fingerprint: nothing built here is known to match that
+    package, so the first publish with an installer uploads. `updated` (the last upload from
+    this project) stays unset; `warnings` are what the recipe could not take over.
+    """
+    state = {"app_id": app_id, "content_version": content_version, "version": version, "pkg": pkg,
+             "imported": {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                          "warnings": list(warnings or [])}}
+    (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
+
+
+def import_warnings(project: Project) -> list:
+    """What an import could not take over, for as long as nothing was published from the project."""
+    state = load_state(project)
+    imported = state.get("imported")
+    if not isinstance(imported, dict) or state.get("updated"):
+        return []
+    return list(imported.get("warnings") or [])
+
+
 # -- what the installer contains (payload tree in the web UI) --------------------------
 # Finding out means mounting the disk image or expanding the pkg, so the answer of the last
 # build or inspection is kept, together with the identity of the installer file it is for.

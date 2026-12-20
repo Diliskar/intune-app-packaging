@@ -6,6 +6,7 @@
   macpackager publish <project> [-o dist]    build + upload + assign in Intune
   macpackager upload <project> <pkg>         upload an already built pkg
   macpackager apps                           list macOS PKG apps in Intune
+  macpackager import <app> <project-dir>     make a project from an app that is in Intune
   macpackager groups <search>                find Entra ID groups for assignments
   macpackager config show|signing|prefix|intune|projects-dir   global settings
   macpackager ui [--port 8765]               local web UI
@@ -119,6 +120,33 @@ def cmd_apps(args) -> None:
               f"{a.get('primaryBundleId', '')}")
     if not apps:
         print("no macOS PKG apps found")
+
+
+def cmd_import(args) -> None:
+    from . import importer
+    from .intune.macos import find_app
+    from .scaffold import DEFAULT_PREFIX
+    project_dir = Path(args.project_dir).expanduser().resolve()
+    if (project_dir / "recipe.yaml").exists():
+        raise PackagingError(f"{project_dir / 'recipe.yaml'} already exists")
+    graph = _graph()
+    snap = importer.load_app(graph, find_app(graph, args.app))
+    s = importer.suggest(snap, args.prefix or load_config().identifier_prefix or DEFAULT_PREFIX)
+    project = importer.create_project(snap, project_dir, name=args.name or s["name"],
+                                      identifier=args.identifier or s["identifier"])
+    took = ["metadata", f"{len(snap.assignments)} assignment(s)"]
+    took += [label for label, have in (("Intune pre-install script", snap.pre_install_script),
+                                       ("Intune post-install script", snap.post_install_script),
+                                       ("icon", snap.icon)) if have]
+    print(f"created:    {project.recipe}")
+    print(f"app:        {snap.display_name} {snap.version} ({snap.app_id})")
+    print(f"taken over: {', '.join(took)}")
+    for warning in snap.warnings:
+        print(f"warning:    {warning}")
+    print(f"installer:  not included (Intune doesn't hand the package out). 'publish' updates metadata and\n"
+          f"            assignments. To upload a new version, put the installer at\n"
+          f"            {project.source}\n"
+          f"            or point 'source:' in the recipe at it, then 'publish'.")
 
 
 def cmd_groups(args) -> None:
@@ -256,6 +284,14 @@ def main(argv=None) -> int:
 
     s = sub.add_parser("apps", help="list macOS PKG apps in Intune")
     s.set_defaults(func=cmd_apps)
+
+    s = sub.add_parser("import", help="make a project from a macOS PKG app that is already in Intune")
+    s.add_argument("app", help="app id (see `macpackager apps`) or its exact display name")
+    s.add_argument("project_dir")
+    s.add_argument("--name", help="project name, used for the pkg file name (default: the app's name)")
+    s.add_argument("--identifier", help="package identifier (default: <prefix>.<name>)")
+    s.add_argument("--prefix", help="package identifier prefix (default: `config prefix`, else com.example.pkg)")
+    s.set_defaults(func=cmd_import)
 
     s = sub.add_parser("groups", help="search Entra ID groups by display name")
     s.add_argument("query")

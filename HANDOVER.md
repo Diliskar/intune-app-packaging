@@ -1,7 +1,7 @@
 # Handover — macpackager
 
-Status at the end of session 4 (2026-12-20). Read this first, then `PLAN.md`
-(design and roadmap, web UI in section 5) and `README.md` (setup and usage).
+Status at the end of session 5 (2026-12-20). Read this first, then `PLAN.md`
+(design and roadmap, web UI in section 5, phase 2 in section 6) and `README.md` (setup and usage).
 
 Session 1 built the engine and CLI (phase 1a). Session 2 built the local web UI
 (phase 1b, milestones M0–M4). Session 3 moved the Intune connection from environment
@@ -9,9 +9,13 @@ variables into the config file and the Settings dialog, and added browser sign-i
 A follow-up on the same day added the projects folder setting (config file, CLI and
 Settings), so the projects can live in a synced SharePoint/OneDrive folder.
 Session 4 built M5 (polish): the group check before publishing, error states, and the
-payload tree. Everything is on `main` and pushed. M5 is confirmed in the browser (headless
-Chrome) and with two real publishes to the test tenant. **Next: phase 2** (a few checks are
-still open, TESTING.md sections 11 and 12).
+payload tree. Sessions 1–4 are on `main` and pushed. M5 is confirmed in the browser (headless
+Chrome) and with two real publishes to the test tenant.
+Session 5 started phase 2 with **Import from Intune** (engine, `macpackager import`, API and
+page), on the branch `feature/import-from-intune`; `git log` and `git status` say whether it
+is committed and merged yet. It is confirmed by unit tests, in headless Chrome against the
+pretend Graph, and read-only against the tenant; **no publish from an imported project has
+gone to the real tenant yet** (TESTING.md section 12). **Next: the rest of phase 2.**
 
 ## What this is
 
@@ -70,7 +74,17 @@ the time and asked Claude to).
   (appId saved, content version 1, assignment set), used to answer the device-group question
   (above), then deleted from Intune again together with its project folder.
 
+- Session 5, **Import from Intune**: `macpackager import` was run read-only against the tenant
+  for Rectangle and Google Chrome into a scratch folder: metadata, assignments, both Intune
+  scripts and the icon came out, scripts and icon byte-identical to the files the app was
+  published from. The page was clicked through in headless Chrome against the pretend Graph
+  (which now holds three apps): list, filter, preview, import, the *Installer missing* state,
+  Publish without the installer (metadata and assignments), then a new installer uploaded as
+  a new content version of the same app. The user has not looked at it yet.
+
 Not yet verified:
+- A Publish from an imported project against the real tenant (expected to change nothing when
+  the project is unchanged: that is what the round-trip test asserts, against a fake Graph).
 - Uploads over 1 GB that run long enough to need the upload link renewed (`renewUpload`).
 - Re-wrapping a vendor pkg *with* added files on a live tenant (unit-tested only).
 - Detection for a pkg without any `.app` (falls back to the pkg identifier).
@@ -114,7 +128,7 @@ Plan, decisions and milestones: `PLAN.md` section 5.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 137 tests, ~10 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 166 tests, ~10 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -127,7 +141,8 @@ uv run macpackager ui
 | `macpackager/project.py` | `recipe.yaml` model and validation |
 | `macpackager/config.py` | Global config (signing, `identifier_prefix`, `intune`); signing precedence (CLI > recipe > global default); `resolve_intune()` (environment > file); `resolve_projects_dir()` (flag > environment > file > `./projects`) |
 | `macpackager/scaffold.py` | New projects: `inspect_installer` (detect + suggest), `create_project` (commented template, YAML-safe), `suggested_prefix` |
-| `macpackager/state.py` | `<project>/.macpackager-state.json`: fingerprint of the package inputs, used to skip unchanged uploads; `save_contents`/`load_contents` (installer contents, tied to the installer file's name, size and mtime) |
+| `macpackager/state.py` | `<project>/.macpackager-state.json`: fingerprint of the package inputs, used to skip unchanged uploads; `save_contents`/`load_contents` (installer contents, tied to the installer file's name, size and mtime); `save_import`/`import_warnings` (a project made from an app in Intune) |
+| `macpackager/importer.py` | Import from Intune: `load_app`/`read_app` (Graph app → `AppSnapshot`: what a recipe holds, and `warnings` for what it can't), `suggest`, `create_project` (recipe linked to the app, Intune scripts, icon, state) |
 | `macpackager/progress.py` | Progress bar pinned below the logs (`echo()`, `BarAwareHandler`) |
 | `macpackager/intune/auth.py` | MSAL `TokenProvider`: browser (loopback) or device code sign-in, both cancellable; client credentials; `from_config()` |
 | `macpackager/intune/graph.py` | Graph client (beta): waits out 429/5xx (`max_wait`), repeats GET/PATCH after a network error, `GraphUnavailable` |
@@ -137,17 +152,17 @@ uv run macpackager ui
 | `macpackager/workflow.py` | `build_project()`, `publish_project()`: group check → fingerprint check → build → publish → state → appId write-back; `uploaded_before()`, `missing_installer()`. Used by CLI and web |
 | `macpackager/recipe_io.py` | Writes `recipe.yaml` with ruamel round-trip (comments kept), validates before replacing; `save_recipe`, `render_recipe`, `set_app_id` |
 | `macpackager/intune/content.py` | Platform-neutral: content version + encrypt + blob upload + commit, `assign`, `search_groups`, `group_names`, `portal_url` |
-| `macpackager/intune/macos.py` | `macOSPkgApp`: metadata/detection bodies, `publish()`, `update_metadata()`, `list_pkg_apps()` |
-| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `groups`, `ui`, `config show|signing|prefix|intune` |
+| `macpackager/intune/macos.py` | `macOSPkgApp`: metadata/detection bodies, `publish()`, `update_metadata()`, `list_pkg_apps()`, `get_app()` (one app with its assignments), `find_app()` (id or unique name) |
+| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `import`, `groups`, `ui`, `config show|signing|prefix|intune` |
 | `macpackager/web/app.py` | FastAPI app factory + security middleware (Host check, per-launch token → cookie, CSRF header) |
 | `macpackager/web/jobs.py` | `JobManager`: one worker thread, per-job event buffer, `macpackager` log capture |
 | `macpackager/web/auth.py` | `AuthService`: silent tokens for API calls, interactive sign-in only inside jobs (`browser_signin` / `device_code` / `signin_end` events), `cancel_signin()`, `reset()` when the Intune settings change |
-| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=`; M4: `POST /incoming` (upload without project), `POST /inspect` (job), `GET /incoming/{id}/icon`, `POST /projects` (create); M5: `installer` in the detail, `POST /projects/{n}/inspect` (job), status `nosource`, `warnings` in the dry run |
+| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=`; M4: `POST /incoming` (upload without project), `POST /inspect` (job), `GET /incoming/{id}/icon`, `POST /projects` (create); M5: `installer` in the detail, `POST /projects/{n}/inspect` (job), status `nosource`, `warnings` in the dry run; phase 2: `GET /apps` (tenant's PKG apps with the linked project), `GET /apps/{id}` (import preview), `POST /import`, `import_warnings` in the detail |
 | `macpackager/web/api_common.py` | `/api/info`, `/api/auth/*`, `/api/groups`, `/api/groups/check`, `/api/jobs` (+ SSE), `/api/settings`, `/api/fs/browse` |
 | `macpackager/web/server.py` | `macpackager ui`: binds 127.0.0.1, prints/opens the tokenised URL |
-| `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell; conn/auth/console/toast/picker/settings stores), `platform/macos.js` (list, detail, edit mode, payload tree, group check), `platform/macos-recipe.js` (pure: draft ↔ recipe conversion, payload tree model), `api.js` (fetch + SSE + XHR upload, `api.hooks`), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
-| `tests/browser/` | Not unit tests: `cdp.py` (headless Chrome driver) and `serve_fake.py` (UI server with pretend sign-in and Graph) for clicking through the page; README there |
-| `tests/` | `test_core` (real builds, installer contents), `test_signing`, `test_publish` (fake Graph, workflow, group check, Graph client retries, missing installer), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE, save/upload), `test_scaffold` (suggestions, templating, CLI init), `test_web_js` (jsc: draft↔recipe round trip, payload tree, the macOS view and the stores on a fake network, Alpine expression + JS syntax, balanced tags) |
+| `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell; conn/auth/console/toast/picker/settings stores), `platform/macos.js` (list, detail, edit mode, payload tree, group check, wizard, import view), `platform/macos-recipe.js` (pure: draft ↔ recipe conversion, payload tree model), `api.js` (fetch + SSE + XHR upload, `api.hooks`), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
+| `tests/browser/` | Not unit tests: `cdp.py` (headless Chrome driver) and `serve_fake.py` (UI server with pretend sign-in and Graph, including three apps to import) for clicking through the page; README there |
+| `tests/` | `test_core` (real builds, installer contents), `test_signing`, `test_publish` (fake Graph, workflow, group check, Graph client retries, missing installer), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE, save/upload), `test_scaffold` (suggestions, templating, CLI init), `test_import` (Graph app → project, the round trip back to Graph, publish of an imported project, CLI, API), `test_web_js` (jsc: draft↔recipe round trip, payload tree, the macOS view and the stores on a fake network, Alpine expression + JS syntax, balanced tags) |
 
 **The engine is UI-agnostic on purpose.** All logic lives in the modules above. The
 CLI is a thin layer, and the web UI should be one too: call `load_project`, `build`,
@@ -197,6 +212,26 @@ logic in the API layer.
 - **Installer contents are a cache, not a fact** (`state.load_contents`): valid only while the
   installer file's name, size and mtime are the ones it was made for. Writing it must not
   touch `updated` in the state file (that is "last upload" in the UI).
+- **An imported project is the missing-installer case, on purpose.** `state.save_import` records
+  the app's package as uploaded (`app_id`, `content_version`), without `fingerprint` and
+  without `updated`. So: no installer → Publish sends metadata and assignments
+  (`workflow.uploaded_before`); installer put in place → `needs_upload` is true and Publish
+  uploads a new content version to the same app. Don't write a fingerprint at import: nothing
+  built here is known to match the package in Intune.
+- **Publishing an imported project unchanged must change nothing in Intune.**
+  `test_publishing_unchanged_sends_what_intune_has` sends an app through `importer` and back
+  through `metadata_body`/`assignment_body`. Scripts and icon are written byte for byte.
+  A field added to `metadata_body` needs its counterpart in `importer.read_app`.
+- **What a recipe can't hold is a warning, never a silent drop** (assignment filters, other
+  intents and targets, other icon types): `/assign` replaces everything. The warnings live in
+  the state file (`imported.warnings`) and are repeated in the Publish confirmation and the
+  job log until something was published from the project (`state.import_warnings`).
+- **`largeIcon` is null in a list answer** (`GET mobileApps?$filter=…`), also for apps that
+  have an icon. Scripts and icon need the single `GET mobileApps/{id}`.
+- **Strings are quoted when YAML 1.1 would read them as something else** (`recipe_io._convert`,
+  `scaffold.yaml_scalar`): ruamel writes YAML 1.2, where `yes`, `on` or `12:30` are plain
+  strings; `load_project` reads with PyYAML, where they are true and 750. Found by the import
+  round trip; an owner or notes field of "yes" typed in the editor had the same problem.
 - **Progress output:** while a bar is active, all output must go through
   `progress.echo()`. The UI will need the same events, for example streamed as
   server-sent events.
@@ -235,10 +270,11 @@ logic in the API layer.
 
 ## Start of the next session
 
-1. All work is on `main`, pushed to `origin`. Each piece of work used a short-lived feature
-   branch, merged into `main` and pushed at the user's request. The local branches
-   `feature/web-ui` and `feature/m5-polish` are fully merged and can be deleted.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (137 tests, ~10 s).
+1. Sessions 1–4 are on `main`, pushed to `origin`. Each piece of work used a short-lived
+   feature branch, merged into `main` and pushed at the user's request. Session 5 is on
+   `feature/import-from-intune`: check `git status` and `git log main..` first. The local
+   branches `feature/web-ui` and `feature/m5-polish` are fully merged and can be deleted.
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (166 tests, ~10 s).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
    (`web/api_common.py`) and `EXPECTED_API_VERSION` (`web/static/app.js`) together when
@@ -322,6 +358,26 @@ FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholde
     (`payloadTarget`). Folders made in the UI (`payloadFolders`) are not part of the recipe.
     The same model draws the read-only Payload card (`payloadView`).
 
+- **Import from Intune (session 5, API_VERSION 9):**
+  - *Engine.* `importer.py`: `load_app` reads the app, its assignments and the group names;
+    `read_app` turns that into an `AppSnapshot` (pure, no network); `create_project` writes the
+    folder (template recipe, then the Intune keys merged in with `recipe_io`, the template's
+    commented examples for the keys now set removed, a first comment line with the origin).
+    Nothing existing is overwritten; a failed import removes what it wrote.
+  - *CLI.* `macpackager import <app id or exact name> <project-dir> [--name --identifier --prefix]`.
+  - *API.* `GET /api/macos/apps`, `GET /api/macos/apps/{id}` (preview: values, assignments with
+    group names, warnings, icon as a data URL, suggested name/folder/identifier),
+    `POST /api/macos/import`. All three use the silent token (401 `not_signed_in`), are
+    synchronous (a handful of Graph reads) and change nothing in Intune. One project per app:
+    an app whose id is in some recipe is refused with 409.
+  - *Page.* `importer` state in `macos.js` next to `wizard`; the getter `flow` (wizard or
+    import has the content area) replaced the `!wizard` conditions in the templates. Steps
+    `apps` (list, filter, **Open <project>** for apps that are projects) and `app` (preview and
+    form). `showCreated()` is shared with the wizard. The read view shows the import note
+    while `detail.import_warnings` is not empty, and *Imported* in the Builds card.
+  - *Status texts.* `project_status` words `nosource` and `changed` differently for an imported
+    project that has not uploaded anything yet (`state.imported` and no `fingerprint`).
+
 Found only in the browser (session 4), all fixed:
 - A template expression that reads both `detail`/`recipe` and `draft` threw on Save: Save
   replaces `detail` first, which re-runs the expression before `x-if` removes the editor,
@@ -341,14 +397,21 @@ Alpine pitfalls hit in this session (keep in mind):
 - Push an object into a reactive array, then mutate `arr[arr.length - 1]` (the reactive
   copy), never the plain object you pushed; remove items by id. Not covered by a test.
 
-## Next: phase 2
+## Next: the rest of phase 2
 
-1. Let the user look at M5 once; the payload tree and the toasts at the top are matters of
-   taste as much as of function.
-2. Open checks, none blocking: projects in a real synced OneDrive/SharePoint folder (OneDrive
+1. Let the user look at M5 and at Import from Intune once; the payload tree, the toasts at the
+   top and the import view are matters of taste as much as of function.
+2. Import against the real tenant (TESTING.md section 12): a Publish from an imported project,
+   unchanged and then with a change, and a new installer on an imported app. Ask before
+   publishing; Rectangle or Chrome imported into a second folder would do, but note that the
+   API refuses an app that already belongs to a project (import with the CLI into a folder
+   outside the projects folder, or move the existing project away first).
+3. Open checks, none blocking: projects in a real synced OneDrive/SharePoint folder (OneDrive
    is not installed on this Mac, so it needs the user's other machine), and the list in
-   TESTING.md section 12.
-3. Phase 2 (PLAN.md section 6): update flow, import from Intune.
+   TESTING.md section 13.
+4. Phase 2 (PLAN.md section 6), still to build: a guided **Update…** flow (today: Edit →
+   Source → Save → Publish), assignment changes shown as a diff against Intune before Publish
+   (`macos.get_app` already returns the live assignments), version history and rollback.
 
 Testing against the tenant without the user: the cached sign-in works silently
 (`TokenProvider.from_config().silent()`), read-only Graph calls need nothing else. For a
@@ -361,6 +424,14 @@ Not built from the M5 list, on purpose:
   Bom on every inspection; the declared bundles are shown instead.
 
 Loose ends:
+- Import: the same installer that is already in Intune, put into an imported project, is
+  uploaded again by the next Publish (no fingerprint to compare with; harmless, one more
+  content version). Assignment filters are not supported by recipes at all; supporting them
+  would mean a `filter:` key per assignment and passing it through `assignment_body`.
+  Imported recipes hold group ids without the names (the page shows the names live).
+  `macOSDmgApp` and `macOSLobApp` are not listed and can't be imported. The user has such
+  apps, and decided on 2026-12-20 that this is fine: all apps are migrated once (as new PKG
+  apps made with this tool), so no import path for those types is needed.
 - Projects in a synced folder (see README): `dist/` and `.incoming/` sync along with the
   rest. If that turns out to be too much data, the candidates are keeping build output and
   wizard uploads outside the projects folder, or defaulting the wizard to "copy into the
