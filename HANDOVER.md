@@ -6,6 +6,8 @@ Status at the end of session 3 (2026-12-20). Read this first, then `PLAN.md`
 Session 1 built the engine and CLI (phase 1a). Session 2 built the local web UI
 (phase 1b, milestones M0–M4). Session 3 moved the Intune connection from environment
 variables into the config file and the Settings dialog, and added browser sign-in.
+A follow-up on the same day added the projects folder setting (config file, CLI and
+Settings), so the projects can live in a synced SharePoint/OneDrive folder.
 Everything is on `main` and pushed. M5 (polish) is next.
 
 ## What this is
@@ -74,16 +76,19 @@ Not yet verified:
   redirect URI `http://localhost` on the app registration) or `device_code`. The token cache
   is `~/.config/macpackager/msal_cache.json`. Publishing against the tenant is done by the user.
   Setup steps for a new Mac or tenant: README, "Setup".
-- The global config (signing, identifier prefix, Intune connection) is
+- The global config (signing, identifier prefix, projects folder, Intune connection) is
   `~/.config/macpackager/config.yaml`; it can be overridden with the `MACPKG_CONFIG`
   environment variable.
+- Projects folder of the web UI: `--projects-dir` > `MACPKG_PROJECTS_DIR` > `projects_dir`
+  in the config (Settings, or `macpackager config projects-dir`) > `./projects`. The user
+  plans to keep it in a synced SharePoint/OneDrive folder until there is a hosted version.
 - Git: `main`, remote `origin` = github.com/Diliskar/intune-app-packaging.
   `projects/` (real app recipes with tenant group and app IDs) is git-ignored on
   purpose. Local projects: `projects/rectangle`, `projects/chrome`.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 88 tests, ~9 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 95 tests, ~9 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -94,7 +99,7 @@ uv run macpackager ui
 | `macpackager/sources.py` | Opens a dmg (mounts it), app or pkg (`pkgutil --expand`); reads bundle id/version from Info.plist or PackageInfo; extracts the icon |
 | `macpackager/builder.py` | Staging root, extra files, pkg scripts, `pkgbuild` (non-relocatable, root:wheel) → `productbuild`; passthrough; strips quarantine; checks the signing identity |
 | `macpackager/project.py` | `recipe.yaml` model and validation |
-| `macpackager/config.py` | Global config (signing, `identifier_prefix`, `intune`); signing precedence (CLI > recipe > global default); `resolve_intune()` (environment > file); `projects_dir()` |
+| `macpackager/config.py` | Global config (signing, `identifier_prefix`, `intune`); signing precedence (CLI > recipe > global default); `resolve_intune()` (environment > file); `resolve_projects_dir()` (flag > environment > file > `./projects`) |
 | `macpackager/scaffold.py` | New projects: `inspect_installer` (detect + suggest), `create_project` (commented template, YAML-safe), `suggested_prefix` |
 | `macpackager/state.py` | `<project>/.macpackager-state.json`: fingerprint of the package inputs, used to skip unchanged uploads |
 | `macpackager/progress.py` | Progress bar pinned below the logs (`echo()`, `BarAwareHandler`) |
@@ -153,6 +158,12 @@ logic in the API layer.
 - **Environment beats the config file** for tenant, client id and sign-in method
   (`config.resolve_intune`). The Settings dialog shows such a field read-only and sends the
   stored value back unchanged, so saving never copies an environment value into the file.
+- **The projects folder is never created or moved by a setting.** `normalize_projects_dir`
+  refuses a folder that does not exist, so a typo or a synced folder whose client is not
+  running can't turn into a new empty folder; an unchanged stored value is not checked
+  again, so the other settings can still be saved while the folder is unavailable. A folder
+  given with `--projects-dir` or `MACPKG_PROJECTS_DIR` wins for that run and is never
+  replaced by Settings (`WebContext.projects_source`).
 - **Browser sign-in can't be interrupted inside MSAL** (`acquire_token_interactive` blocks
   until the redirect or the timeout). `TokenProvider._browser_flow` runs it on a helper
   thread and waits on a cancel event; after a cancel the abandoned loopback listener just
@@ -172,9 +183,9 @@ logic in the API layer.
 ## Start of the next session
 
 1. Work is on `main`, pushed to `origin` (the old `feature/web-ui` branch is fully merged).
-   Session 3 used a short-lived feature branch, merged into `main` and pushed at the
-   user's request.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (88 tests, ~9 s).
+   Session 3 and the projects folder follow-up each used a short-lived feature branch,
+   merged into `main` and pushed at the user's request.
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (95 tests, ~9 s).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
    (`web/api_common.py`) and `EXPECTED_API_VERSION` (`web/static/app.js`) together when
@@ -224,6 +235,17 @@ FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholde
   - The method switch in the banner is only offered for sign-in jobs. For a publish job whose
     token expired, only **Cancel** is shown, because switching would fail that job.
 
+- **Projects folder setting (after session 3, API_VERSION 7):** `projects_dir` in
+  `config.yaml`. `WebContext.projects_source` says where the folder in use came from;
+  for `config`/`default`, `PUT /api/settings` swaps `ctx.projects_dir` at once (refused
+  while a non-sign-in job is active; the folder must exist and, from the web, be inside the
+  browse roots). The page gets a `projects-dir-changed` bus event, reloads `/api/info` and
+  the project list, and drops the open project/wizard (after a confirm if there are unsaved
+  edits, via `settings.unsavedGuards`). The file picker has an `accept: "folder"` mode; its
+  modal sits after the Settings modal in `index.html` on purpose (stacking and Escape order).
+  Unit-tested (API, and the store in jsc) and tried over HTTP against a running server;
+  **not** clicked through in a browser and **not** tried with a real synced folder.
+
 Alpine pitfalls hit in this session (keep in mind):
 - `Alpine.raw()` in computed state hides reads, so it never updates (test guards it).
 - Boolean attributes are only removed for false/null/undefined: `x || list.length` (0) or
@@ -251,6 +273,11 @@ Alpine pitfalls hit in this session (keep in mind):
 4. **Docs:** keep README/TESTING in sync with whatever M5 changes.
 
 Loose ends:
+- Projects in a synced folder (see README): `dist/` and `.incoming/` sync along with the
+  rest. If that turns out to be too much data, the candidates are keeping build output and
+  wizard uploads outside the projects folder, or defaulting the wizard to "copy into the
+  project" when the folder is synced. Whether OneDrive syncs the dot-file
+  `.macpackager-state.json` is unchecked.
 - Sign-in: a waiting browser sign-in holds the single job worker for up to 5 minutes unless
   cancelled (device code did the same for 15). A cancelled browser sign-in leaves its
   loopback listener open until that timeout. MSAL logs the full authorize URL at INFO to

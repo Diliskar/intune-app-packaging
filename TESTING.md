@@ -146,6 +146,14 @@ Session 2 checked all of these in the test tenant, except the three sign-in item
 - [ ] **+ New package**: Choose… a DMG and drop a .pkg → detected values + icon → Create →
       editor opens on Payload → Publish creates a new app, appId lands in the recipe.
 - [ ] Settings: the identifier prefix placeholder shows the prefix of existing projects.
+- [ ] Projects folder (added after session 3, not yet tried in a browser or with a real
+      OneDrive/SharePoint folder): **Settings → Projects folder → Choose…** opens the folder
+      picker above the dialog; Escape closes only the picker. Pick a synced folder → Save →
+      the project list reloads from it without a restart and the wizard creates new
+      projects there. With unsaved edits open, Save asks before discarding them. A folder
+      that does not exist is refused. Started with `--projects-dir`, the field is read-only.
+      In the synced folder, check that `.macpackager-state.json` reaches a second Mac
+      (otherwise that Mac re-uploads on Publish) and that Build works on online-only files.
 
 The user confirmed on 2026-12-20 that the session 3 setup and sign-in work in the tenant.
 Which of the banner actions (switching method, Cancel) and the read-only environment

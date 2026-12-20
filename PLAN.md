@@ -189,6 +189,11 @@ After M4 (session 3): the Intune connection (tenant, application ID, sign-in met
 from environment variables into the config file and the Settings dialog, and sign-in got a
 browser flow next to device code. Not a milestone of its own; details in HANDOVER.md.
 
+Also after M4: the projects folder became a setting (`projects_dir` in the config file,
+`macpackager config projects-dir`, Settings → Projects folder; `--projects-dir` and
+`MACPKG_PROJECTS_DIR` still win for a run). The intended use is a synced SharePoint or
+OneDrive folder as the shared, backed-up store until there is a hosted version.
+
 ### Screens
 
 A wizard for new apps, a project list for existing ones. Editing an existing project uses

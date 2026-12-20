@@ -127,6 +127,37 @@ macpackager config prefix com.contoso.pkg     # new projects get com.contoso.pkg
 
 Signing with a Developer ID Installer certificate: see [Signing](#signing).
 
+### Optional: where the projects are kept
+
+The web UI keeps every app as a folder in one *projects folder*. Without a setting that is
+`projects` in the folder `macpackager ui` is started from. To keep the projects somewhere
+else, for example in a synced OneDrive or SharePoint library so that they are backed up:
+
+```sh
+macpackager config projects-dir "~/OneDrive - Contoso/Packaging"   # "" = back to ./projects
+```
+
+or **Settings → Projects folder** in the web UI (applies at once; not while a build or
+publish is running). It is stored as `projects_dir:` in the config file. The folder has to
+exist. Existing projects are not moved: move their folders there yourself (Finder or `mv`).
+
+For a single run, `macpackager ui --projects-dir <folder>` or `MACPKG_PROJECTS_DIR` win
+over the setting; Settings then shows the folder read-only.
+
+Things to know about a synced folder:
+
+- The whole project folder syncs, including the installer in `source/` and the built
+  packages in `dist/`, which can be large.
+- A recipe whose `source:` is an absolute path (the installer stayed in `~/Downloads`)
+  only works on the Mac that has that file. Tick *Copy the installer into the project* in
+  the new-package wizard, or upload the installer, so that it travels with the project.
+- `.macpackager-state.json` records what was last uploaded. If it is missing on another
+  Mac, that Mac shows the project as changed and the next Publish uploads the package again.
+- The tenant, app registration and signing identity are per Mac (`config.yaml`), not part
+  of the projects folder.
+- Two people editing the same project at the same time is not handled beyond the sync
+  client's own conflict copies.
+
 ## Usage
 
 ```sh
@@ -161,11 +192,13 @@ uv run macpackager ui          # http://127.0.0.1:8765, opens the browser
 uv run macpackager ui --port 8800 --projects-dir ~/macpackager-projects --no-browser
 ```
 
-Projects are the same folders the CLI uses (`./projects`, or `$MACPKG_PROJECTS_DIR`,
-or `--projects-dir`), so both can be used side by side.
+Projects are ordinary folders that the CLI commands take as an argument, so both can be
+used side by side. Which folder the UI lists: `--projects-dir`, else `$MACPKG_PROJECTS_DIR`,
+else the *Projects folder* setting, else `./projects` (see
+[where the projects are kept](#optional-where-the-projects-are-kept)).
 
-- **Settings** (gear) holds the Intune connection (tenant, application ID, sign-in
-  method), the signing defaults and the package identifier prefix. Changes apply at once,
+- **Settings** (gear) holds the projects folder, the Intune connection (tenant, application
+  ID, sign-in method), the signing defaults and the package identifier prefix. Changes apply at once,
   no restart needed. Fields set by an environment variable are shown read-only. Changing
   the tenant or the application ID signs you out.
 - **Sign in** (top right) uses the same app registration and token cache as the CLI. It
