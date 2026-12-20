@@ -299,6 +299,10 @@ Rectangle through **Update…** (all below).
       `POST /assign` with an empty list removes the assignments (1 → 0; tried with an
       exclusion-only assignment, which offers the app to nobody). An app without a package
       refuses PATCH and `/assign`: "PublishingState is not 'Published'".
+- [x] Pretend Graph, in the page (2026-12-20): an Intune script removed in the editor and all
+      assignments removed → the preview shows the script row as removed, the three assignments
+      as *removed* under a highlighted heading, and a warning; the publish log says *removed
+      all 3 assignment(s)*; the next preview shows nothing left to change.
 - [ ] Tenant: a real publish from this tool that removes a script or the last assignment (the
       probe sent the same requests by hand; the tool's own path is unit-tested only).
 - [ ] Tenant: `publish --dry-run` as a command (it signs in interactively if the cached
