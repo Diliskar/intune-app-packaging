@@ -7,10 +7,10 @@
   plan.assignments    the recipe's assignments against the app's assignments in Intune
 
 It follows workflow.publish_project decision by decision; a change to one needs its
-counterpart in the other. Two things a publish does *not* do are said here, because they
-surprise: a recipe without assignments leaves the app's assignments alone (content.assign),
-and an Intune script that is no longer in the recipe stays on the app (macos.metadata_body
-only sends the scripts the recipe has).
+counterpart in the other. The recipe is the whole truth for what it holds: a recipe without
+assignments removes the app's assignments (content.assign), and an Intune script that is no
+longer in the recipe is removed from the app (macos.metadata_body sends null for it). Both
+are shown as removals here, and the first is a warning as well.
 """
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ class PublishPlan:
     compare_note: str = ""                    # why it was not
     live: Optional[dict] = None               # {version, file_name, content_version, modified}
     metadata: List[dict] = field(default_factory=list)       # {field, label, change, before, after, note}
-    assignment_mode: str = "none"             # new | replace | untouched | none | unknown
+    assignment_mode: str = "none"             # new | replace | clear (all removed) | none | unknown
     assignments: List[dict] = field(default_factory=list)    # {change, intent, target, name, exclude, ...}
     errors: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
@@ -151,7 +151,7 @@ def metadata_changes(settings: IntuneSettings, live: dict) -> List[dict]:
         elif mine and mine != theirs:
             row(key, label, "changed", note="differs from the one in Intune, which is replaced")
         elif theirs and not mine and part == "scriptContent":
-            row(key, label, "stays", note="not in the recipe: Publish leaves the one in Intune as it is")
+            row(key, label, "removed", note="not in the recipe: Publish removes it from the app in Intune")
     return rows
 
 
@@ -159,8 +159,8 @@ def assignment_changes(assignments: List[Assignment], checks: list, live: Option
                        names: Optional[Dict[str, str]] = None) -> List[dict]:
     """The recipe's assignments against the app's (`live`: Graph assignments, None = not known).
 
-    change: add | keep | change (kept, but its filter goes) | remove | stay (recipe without
-    assignments: nothing is sent) | None (not compared).
+    change: add | keep | change (kept, but its filter goes) | remove | None (not compared).
+    A recipe without assignments removes all the app has.
     """
     from .importer import parse_assignment
     from .intune.content import GUID
@@ -174,11 +174,6 @@ def assignment_changes(assignments: List[Assignment], checks: list, live: Option
                      "level": "ok", "message": "", **extra})
 
     theirs = [parse_assignment(a) for a in live or []]
-    if not assignments:
-        for t in theirs:
-            row("stay", t["intent"], t["group"] or t["kind"], t["exclude"],
-                note=f"assignment filter ({t['filter']})" if t["filter"] else "")
-        return rows
 
     def key(intent, group, exclude):
         return (intent, str(group).lower(), bool(exclude))
@@ -277,10 +272,18 @@ def publish_plan(project: Project, graph=None, sign: Optional[bool] = None,
     else:
         live = app["assignments"] if app is not None else None
         plan.assignments = assignment_changes(settings.assignments, checks, live, _names(graph, live, checks))
-        if settings.assignments:
-            plan.assignment_mode = "replace" if live is not None else "unknown"
+        if live is None:
+            plan.assignment_mode = "unknown"
+            if not settings.assignments:
+                plan.warnings.append("the recipe has no assignments: Publish removes any the app has in Intune")
+        elif settings.assignments:
+            plan.assignment_mode = "replace"
+        elif live:
+            plan.assignment_mode = "clear"
+            plan.warnings.append(f"the recipe has no assignments: Publish removes all {len(live)} of the app in "
+                                 "Intune, so it is no longer deployed to anyone")
         else:
-            plan.assignment_mode = "untouched" if live or live is None else "none"
+            plan.assignment_mode = "none"
     return plan
 
 
@@ -302,7 +305,7 @@ def _names(graph, live: Optional[list], checks: list) -> Dict[str, str]:
 
 # -- as text (CLI: macpackager publish --dry-run) -------------------------------------------
 
-_SIGNS = {"add": "+", "remove": "-", "keep": "=", "change": "~", "stay": "=", None: " "}
+_SIGNS = {"add": "+", "remove": "-", "keep": "=", "change": "~", None: " "}
 
 
 def _target(row: dict) -> str:
@@ -333,7 +336,7 @@ def render(plan: PublishPlan) -> List[str]:
                 lines.append(f"  {m['label']}: {m['note']}")
     heads = {"new": "assignments:", "replace": "assignments (replace the app's):",
              "unknown": "assignments (replace whatever the app has):", "none": "assignments:   none",
-             "untouched": "assignments:   none in the recipe, so the app's stay as they are in Intune"}
+             "clear": "assignments:   none in the recipe, so all of the app's are removed:"}
     lines.append(heads[plan.assignment_mode])
     for a in plan.assignments:
         note = f"  ({a['note']})" if a["note"] else ""

@@ -12,7 +12,8 @@ put in place uploads a new content version of the same app.
 
 Kept true by the tests: publishing an imported project unchanged sends Intune the values
 it already has. What a recipe can't express is reported in `warnings` instead of being
-dropped silently, because `/assign` replaces all assignments of the app.
+dropped silently, because a publish replaces all assignments of the app with the recipe's
+(an empty list included) and removes a script the recipe doesn't have.
 """
 from __future__ import annotations
 
@@ -87,7 +88,8 @@ def _script(app: dict, key: str, warnings: List[str]) -> Optional[bytes]:
     try:
         return base64.b64decode(content, validate=True)
     except (binascii.Error, ValueError):
-        warnings.append(f"the app's {key} could not be read and was not taken over; it stays as it is in Intune")
+        warnings.append(f"the app's {key} could not be read and was not taken over: the next Publish removes it "
+                        "from the app")
         return None
 
 
@@ -139,8 +141,9 @@ def _assignments(app: dict, names: Dict[str, str], warnings: List[str]) -> List[
         warnings.append(f"Publish replaces the app's assignments with the recipe's list: the {left_out} left out "
                         "would be removed from the app")
     elif left_out:
-        warnings.append("None of the app's assignments could be taken over. A recipe without assignments leaves "
-                        "them as they are in Intune; adding one replaces them all")
+        warnings.append("None of the app's assignments could be taken over. Publish replaces the app's "
+                        f"assignments with the recipe's list, which is empty: all {left_out} would be removed from "
+                        "the app")
     return kept
 
 

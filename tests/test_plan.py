@@ -109,30 +109,45 @@ class PlanTest(Base):
         self.assertIn("assignment filter (include) is dropped", plan.assignments[0]["note"])
         self.assertTrue(any(w.startswith("imported from Intune:") for w in plan.warnings))
 
-    def test_a_recipe_without_assignments_leaves_them_alone(self):
+    def test_a_recipe_without_assignments_removes_them_all(self):
         graph = Graph()
         project = self.project(graph, lambda r: r["intune"].update(assignments=[]))
         plan = publish_plan(project, graph)
-        self.assertEqual(plan.assignment_mode, "untouched")
-        self.assertEqual([r[0] for r in rows(plan)], ["stay", "stay", "stay"])
-        self.assertIn("so the app's stay as they are", "\n".join(render(plan)))
+        self.assertEqual(plan.assignment_mode, "clear")
+        self.assertEqual(rows(plan), [("remove", "required", "Mac - Pilot", False), ("remove", "available", "All users", False),
+                                      ("remove", "required", "Mac - Kiosk", True)])
+        self.assertTrue(any("Publish removes all 3 of the app in Intune" in w for w in plan.warnings), plan.warnings)
+        self.assertIn("so all of the app's are removed:", "\n".join(render(plan)))
+        self.assertIn("removes any the app has", publish_plan(project, None).warnings[-1])     # signed out: said blind
         graph.calls.clear()
-        workflow.publish_project(project, graph, progress=lambda m: None)       # and that is what happens
-        self.assertEqual(graph.sent(), [f"PATCH /{APP}"])
+        lines = []
+        workflow.publish_project(project, graph, progress=lines.append)         # and that is what happens
+        self.assertEqual(graph.sent(), [f"PATCH /{APP}", f"POST /{APP}/assign"])
+        self.assertEqual(graph.calls[-1][2], {"mobileAppAssignments": []})
+        self.assertIn("warning: removed all 3 assignment(s) of the app: the recipe has none", lines)
 
+        # nothing there to remove: nothing is sent, and nothing is said
         bare = Graph(app(assignments=[]))
-        plan = publish_plan(self.project(bare, folder="bare"), bare)
+        project = self.project(bare, folder="bare")
+        plan = publish_plan(project, bare)
         self.assertEqual((plan.assignment_mode, plan.assignments), ("none", []))
+        self.assertFalse(any("no assignments" in w for w in plan.warnings), plan.warnings)
+        workflow.publish_project(project, bare, progress=lambda m: None)
+        self.assertEqual(bare.sent(), [f"PATCH /{APP}"])
 
-    def test_a_script_that_left_the_recipe_stays_in_intune(self):
+    def test_a_script_that_left_the_recipe_is_removed_from_the_app(self):
         graph = Graph()
         project = self.project(graph, lambda r: r["intune"].pop("preInstallScript"))
         plan = publish_plan(project, graph)
-        self.assertEqual([(m["field"], m["change"]) for m in plan.metadata], [("preInstallScript", "stays")])
-        self.assertIn("leaves the one in Intune as it is", plan.metadata[0]["note"])
+        self.assertEqual([(m["field"], m["change"]) for m in plan.metadata], [("preInstallScript", "removed")])
+        self.assertIn("Publish removes it from the app in Intune", plan.metadata[0]["note"])
         workflow.publish_project(project, graph, progress=lambda m: None)
         patch = [c for c in graph.calls if c[0] == "PATCH"][0][2]
-        self.assertNotIn("preInstallScript", patch)             # which is why
+        self.assertIsNone(patch["preInstallScript"])            # null removes it (an empty script would not)
+        self.assertTrue(patch["postInstallScript"]["scriptContent"])
+        # an app that never had one: null again, which changes nothing, and the preview is quiet
+        graph.app["preInstallScript"] = None
+        self.assertEqual(publish_plan(project, graph).metadata, [])
 
     def test_new_script_and_icon(self):
         graph = Graph(app(preInstallScript=None, largeIcon={"type": "image/png", "value": b64(b"another icon")}))

@@ -251,7 +251,8 @@ Chrome against `tests/browser/serve_fake.py`, not the tenant.
 
 Checked on 2026-12-20 in headless Chrome against the pretend Graph (`tests/browser/`), which
 now keeps what a publish sends, so the next preview has something to compare with. Against
-the tenant only the preview was run, read-only (below); nothing was published in session 6.
+the tenant: the preview read-only, a probe on a throwaway app, and one real update of
+Rectangle through **Update…** (all below).
 - [x] **Publish** opens the preview instead of a confirm box. An imported, unchanged app:
       *The package in Intune stays*, *No changes* in the app details, the assignments as
       *stays*, and *changes* on the one whose assignment filter a publish drops.
@@ -282,10 +283,27 @@ the tenant only the preview was run, read-only (below); nothing was published in
       app details (icon and scripts included), every assignment unchanged, group names
       resolved, and the content version in Intune is the one on record. So the comparison
       holds against real answers of `mobileApps/{id}` and `/assignments`.
-- [ ] Tenant: the same from the page (the preview dialog), and `publish --dry-run` as a
-      command (it signs in interactively if the cached sign-in has expired).
-- [ ] Tenant: Rectangle 2.0.5 → 2.0.6 with **Update…**, published from the preview; the app
-      shows 2.0.6 and installs on the test Mac.
+- [x] Tenant (2026-12-20, with the user's go-ahead): **Rectangle 2.0.5 → 2.0.6 through
+      Update…**, in the page (real server and sign-in, headless Chrome). Choose
+      `Rectangle2.0.6.dmg` on this Mac → *In Intune now 2.0.5 → This installer 2.0.6, newer*,
+      copy into the project ticked → **Use this installer** → the preview: upload, *2.0.5 →
+      2.0.6*, no changes in the app details, both assignments *stays* (*4 users*, *1 user*) →
+      **Upload and publish** → content version 7. Read back and compared with a snapshot from
+      before: of 33 properties only `committedContentVersion`, `fileName`, `includedApps`,
+      `primaryBundleVersion`, `size` and `lastModifiedDateTime` differ; scripts, icon and
+      assignments (ids included) are identical. The upload list shows *2.0.6 in Intune*.
+- [x] Tenant (2026-12-20): what Graph does with "no script" and "no assignments", on a
+      throwaway app with a 2 KB package, deleted again afterwards. `preInstallScript: null`
+      in a PATCH removes the script (also both at once, together with other metadata);
+      `scriptContent: ""` leaves an empty script; `scriptContent: null` is refused.
+      `POST /assign` with an empty list removes the assignments (1 → 0; tried with an
+      exclusion-only assignment, which offers the app to nobody). An app without a package
+      refuses PATCH and `/assign`: "PublishingState is not 'Published'".
+- [ ] Tenant: a real publish from this tool that removes a script or the last assignment (the
+      probe sent the same requests by hand; the tool's own path is unit-tested only).
+- [ ] Tenant: `publish --dry-run` as a command (it signs in interactively if the cached
+      sign-in has expired).
+- [ ] The test Mac: Rectangle 2.0.6 arrives (required for the two groups).
 - [ ] Tenant: the preview for an app with an assignment filter, and for an app whose
       description was changed in the portal.
 

@@ -177,10 +177,11 @@ class ReadAppTest(Base):
             self.assertIn(part, text)
         self.assertEqual(len(snap.warnings), 9)
 
-    def test_nothing_taken_over_leaves_the_assignments_alone(self):
+    def test_nothing_taken_over_would_remove_them_all(self):
         snap = importer.read_app(app(assignments=[assignment("availableWithoutEnrollment", "groupAssignmentTarget", G1)]))
         self.assertEqual(snap.assignments, [])
         self.assertIn("None of the app's assignments could be taken over", snap.warnings[-1])
+        self.assertIn("all 1 would be removed from the app", snap.warnings[-1])
         self.assertIn(f"group {G1}", snap.warnings[0])       # no name known: the id
 
     def test_group_names_are_optional(self):

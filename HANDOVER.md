@@ -18,12 +18,15 @@ pretend Graph, and against the tenant: an import read-only, and **one real Publi
 imported, unchanged project, which changed nothing in Intune** (TESTING.md section 12).
 Session 6 built most of the rest of phase 2: the **Publish preview** (what a publish will
 change, compared with Intune, in place of the confirm box), the guided **Update…** flow for
-a new installer version, and the **upload history**. It is committed on the branch
-`feature/phase2-update`, not merged and not pushed; `git log main..` shows it. It is
-confirmed by unit tests and in headless Chrome against the pretend Graph. Against the
-tenant only the preview was run, **read-only**: the three local projects compare clean
-(TESTING.md section 13). Nothing was published in session 6.
-**Next: the user's look at it, the tenant checks, then rollback.**
+a new installer version, and the **upload history**. That is merged into `main` and pushed
+(`2df6f51`). It is confirmed by unit tests, in headless Chrome against the pretend Graph, and
+against the tenant: the preview read-only, and **one real update of Rectangle (2.0.5 → 2.0.6)
+through Update… in the page** (TESTING.md section 13).
+After that, on the user's decision, **a publish also takes away**: a recipe without
+assignments removes the app's assignments, and an Intune script that left the recipe is
+removed from the app. That is on the branch `feature/publish-removes`; `git log main..` says
+whether it is merged yet. What Graph does with both was tried on a throwaway app first.
+**Next: the user's look at it, the remaining tenant checks, then rollback.**
 
 ## What this is
 
@@ -106,13 +109,26 @@ the time and asked Claude to).
 - Session 6, real tenant, **read-only**: the preview (`plan.publish_plan`, with a Graph client
   that refuses everything but reads) for `projects/rectangle`, `chrome` and `rectangle-test`.
   All three: metadata only, no changes in the app details (icon and scripts compare equal),
-  every assignment unchanged with its group name, content version as on record. Nothing was
-  published in session 6.
+  every assignment unchanged with its group name, content version as on record.
+
+- Session 6, real tenant, with the user's go-ahead: **Rectangle 2.0.5 → 2.0.6 through Update…**
+  (real server and sign-in, driven in headless Chrome): the 2.0.6 dmg chosen on this Mac,
+  *newer*, copied into the project, the preview (upload, 2.0.5 → 2.0.6, no detail changes,
+  both assignments unchanged), **Upload and publish**, content version 7. Read back and
+  compared with a snapshot from before: only the six properties of the package differ;
+  scripts, icon and assignments are identical. `projects/rectangle` now points at
+  `source/Rectangle2.0.6.dmg`; the 2.0.5 dmg is still next to it.
+
+- Session 6, real tenant: **what Graph does with "no script" and "no assignments"**, on a
+  throwaway app (2 KB package, an exclusion-only assignment, deleted again): `null` removes a
+  script, an empty `/assign` removes all assignments, and an app without a package refuses
+  both. Details in TESTING.md section 13.
 
 Not yet verified:
 - Session 6 against the real tenant: a preview that has something to show (a changed
-  description, an assignment filter), the preview dialog in the page, and an update of
-  Rectangle through **Update…** with the publish that follows.
+  description, an assignment filter), and a publish from this tool that actually removes a
+  script or the last assignment (the probe sent the same requests by hand). Whether
+  Rectangle 2.0.6 arrived on the test Mac.
 - Import: a Publish with a change (description) and a new installer on an imported app against
   the real tenant, and the import from the page against the real tenant (the page was driven
   against the pretend Graph only).
@@ -159,7 +175,7 @@ Plan, decisions and milestones: `PLAN.md` section 5.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 195 tests, ~14 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 196 tests, ~14 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -214,7 +230,8 @@ logic in the API layer.
 - **`BundleIsRelocatable = false`**, and intermediate folders are forced to 755 so a
   restrictive umask can't break `/Applications` or `/Library`.
 - **Vendor pkg with no added files or scripts → passthrough, never re-signed.**
-- **`/assign` replaces all assignments.** The recipe is the source of truth.
+- **`/assign` replaces all assignments.** The recipe is the source of truth, also when its list
+  is empty (below).
 - **The recipe template uses `files:` and `assignments:` without `[]`.** With `[]`,
   uncommenting the example entries produced invalid YAML. A UI writing recipes should
   keep the format valid.
@@ -269,11 +286,20 @@ logic in the API layer.
   the checks (installer missing, no appId, force, fingerprint) is the same in both. A change
   to one needs its counterpart in the other; `test_upload_after_the_installer_was_put_in_place`
   runs a real publish after each preview to hold them together.
-- **Two things a publish leaves alone**, and the preview says so instead of hiding it: with no
-  assignments in the recipe, `content.assign` sends nothing, so the app's assignments stay
-  (mode `untouched`, rows `stay`); and `metadata_body` only sends the Intune scripts the recipe
-  has, so a script that left the recipe stays on the app (row `stays`). The import relies on
-  the first. Changing either changes what a publish does to an app: the user decides.
+- **A publish also takes away** (user's decision, 2026-12-20; before that it left both alone).
+  A recipe without assignments removes the app's: `content.assign` reads the app's assignments
+  and sends an empty list only if there are any, with a warning in the log that says how
+  many went (preview: mode `clear`, rows `remove`, and a warning). An Intune script the
+  recipe doesn't have is sent as `null` by `metadata_body`, which removes it (preview: row
+  `removed`). Use `null`, not an empty `scriptContent`: that leaves an empty script object.
+  A new app has nothing to remove: `macos.publish` leaves null scripts out of the create
+  and skips the empty assign (`existing=False`).
+- **An imported app whose assignments could not be taken over loses them all at the first
+  publish.** The import warning says so and the preview shows them as removed; before the
+  change above such a recipe left them alone. Keep that warning loud.
+- **Intune refuses PATCH and `/assign` for an app without a committed package** ("PublishingState
+  is not 'Published'"). The tool never gets there: a new app is uploaded before it is assigned,
+  an update uploads before it patches, and the metadata-only path needs an upload on record.
 - **`plan._read_live` catches only `AppUnavailable` and Graph errors.** `NotSignedIn` is a
   `PackagingError` too and must pass through, or an expired session would be reported as "the
   app is gone". The plan endpoint turns it into a plan without the comparison (`signed_in:
@@ -324,12 +350,13 @@ logic in the API layer.
 
 ## Start of the next session
 
-1. Sessions 1–5 are on `main`, pushed to `origin`. Each piece of work used a short-lived
-   feature branch, merged into `main` and pushed at the user's request. Session 6 is on
-   `feature/phase2-update` (three commits, not merged, not pushed): check `git status` and
-   `git log main..` first. The local branches `feature/web-ui`, `feature/m5-polish` and
-   `feature/import-from-intune` are fully merged and can be deleted.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (195 tests, ~14 s).
+1. Sessions 1–5 and the first part of session 6 are on `main`, pushed to `origin`. Each piece
+   of work used a short-lived feature branch, merged into `main` and pushed at the user's
+   request. The last part of session 6 ("a publish also takes away") is on
+   `feature/publish-removes`: check `git status` and `git log main..` first. The local
+   branches `feature/web-ui`, `feature/m5-polish`, `feature/import-from-intune` and
+   `feature/phase2-update` are fully merged and can be deleted.
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (196 tests, ~14 s).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
    (`web/api_common.py`) and `EXPECTED_API_VERSION` (`web/static/app.js`) together when
@@ -471,20 +498,20 @@ Alpine pitfalls hit in this session (keep in mind):
    toasts at the top, the import view, the publish preview and the Update… screen are matters
    of taste as much as of function. One thing seen in session 6: two stacked toasts reach
    down over the project's buttons (Edit, Update…, Build, Publish) for a few seconds.
-2. Merge `feature/phase2-update` into `main` and push, when the user says so.
-3. Session 6 against the tenant (TESTING.md section 13). The preview was read against it
-   and compares clean. Left, after asking: Rectangle 2.0.5 → 2.0.6 through **Update…** and
-   the publish from the preview (Rectangle was to go back to 2.0.6 anyway).
+2. Merge `feature/publish-removes` into `main` and push, when the user says so (if
+   `git log main..` still shows it).
+3. Session 6 against the tenant, what is left (TESTING.md section 13): a publish that removes
+   a script or the last assignment through the tool itself (a throwaway app; ask first), and
+   a look at the test Mac for Rectangle 2.0.6.
 4. Import against the real tenant, what is left (TESTING.md section 12): a Publish with a
    change, a new installer on an imported app, and the import from the page. Ask before
    publishing; note that the API refuses an app that already belongs to a project (import
    with the CLI into a folder outside the projects folder, as in session 5, or move the
    existing project away first).
-5. Two decisions for the user, both about what a publish does (PLAN.md section 6): should
-   removing the last assignment from a recipe remove the app's assignments in Intune, and
-   should removing an Intune script from a recipe remove it from the app? Today neither
-   happens; the preview says so. Sending `null` for a script has to be tried against the
-   real Graph before it is relied on.
+5. Worth a thought now that an empty list removes: a recipe that names an existing app and
+   has no assignments yet (an appId typed by hand, an import where none fit) un-deploys that
+   app at its first publish. The preview and the log say so; the CLI has no preview unless
+   `--dry-run` is used.
 6. **Rollback** (PLAN.md section 6): the history holds what it needs. Before building it, try
    on the test Mac what an older package does to a Mac that has the newer version
    (TESTING.md section 14).
@@ -504,7 +531,8 @@ Not built from the M5 list, on purpose:
 
 Loose ends:
 - Preview: the icon is only compared when the recipe names one (`intune.icon`); the icon a
-  build extracts from the app is not known before the build. Role scope tags, categories and
+  build extracts from the app is not known before the build. An icon the recipe doesn't name
+  is not removed from the app (unlike scripts and assignments). Role scope tags, categories and
   the featured flag are neither sent by a publish nor shown. The upload path sends the same
   metadata as the metadata path plus the detection info, which the preview shows as the
   version change only.
@@ -537,8 +565,8 @@ Loose ends:
   still works; the user decided to keep `httpx` for now.
 - Test tenant cleanup: the wizard-created `rectangle-test` app (`3469b2e9-…`) and
   `projects/rectangle-test` from session 2 are still there (left alone in session 4).
-  Rectangle itself is on 2.0.5, content version 6 (the user can switch the source back to
-  2.0.6 and publish). Session 4's own throwaway app was deleted again.
+  Rectangle itself is on 2.0.6, content version 7 (session 6). The throwaway apps of sessions
+  4 and 6 were deleted again.
 
 ## Later (phase 2+)
 

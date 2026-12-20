@@ -302,16 +302,21 @@ function macosView() {
       return {
         new: "The new app gets these assignments:",
         replace: "Publish replaces the app's assignments with the recipe's list:",
-        unknown: "Publish replaces whatever assignments the app has in Intune with these:",
-        untouched: n ? "The recipe has no assignments, so Publish leaves the app's as they are in Intune:"
-          : "The recipe has no assignments, so Publish leaves the app's assignments in Intune as they are.",
+        clear: "The recipe has no assignments, so Publish removes all that the app has in Intune:",
+        unknown: n ? "Publish replaces whatever assignments the app has in Intune with these:"
+          : "The recipe has no assignments, so Publish removes whatever assignments the app has in Intune.",
         none: p.app_id ? "None, in the recipe and in Intune: the app is not deployed to anyone."
           : "None: the new app is not deployed to anyone yet.",
       }[p.assignment_mode] || "";
     },
+    // Taking the app away from everybody is said louder than the rest.
+    get planAssignWarns() {
+      const p = this.planView;
+      return !!p && (p.assignment_mode === "clear" || (p.assignment_mode === "unknown" && p.assignments.length === 0));
+    },
     planChange(change) {
       return { add: { label: "new", cls: "ok" }, remove: { label: "removed", cls: "err" }, change: { label: "changes", cls: "warn" },
-               keep: { label: "stays", cls: "" }, stay: { label: "stays", cls: "" } }[change] || null;
+               keep: { label: "stays", cls: "" } }[change] || null;
     },
     planTarget(a) { return a.name || a.target; },
     // Warnings that no assignment row already carries.

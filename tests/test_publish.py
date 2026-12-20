@@ -185,6 +185,32 @@ class PublishTest(unittest.TestCase):
         self.assertEqual({e.stage for e in events if e.kind == "progress"}, {"encrypting", "uploading"})
 
 
+    def test_a_new_app_has_nothing_to_remove(self, _put):
+        """Scripts and assignments the recipe lacks are removed from an existing app; a new one has none."""
+        d = project_dir(self.tmp, app_id="")
+        text = (d / "recipe.yaml").read_text()
+        (d / "recipe.yaml").write_text(text[:text.index("  assignments:")])
+        g = FakeGraph()
+        bodies = []
+        g.post = lambda path, body, post=g.post: (bodies.append((path, body)), post(path, body))[1]
+        g.get_all = lambda path: self.fail(f"nothing to look up for a new app: {path}")
+        with mock.patch.object(workflow, "build", return_value=fake_build(self.tmp)):
+            res = workflow.publish_project(load_project(d), g, progress=lambda m: None)
+        self.assertTrue(res.created)
+        created = [b for p, b in bodies if p.endswith("/deviceAppManagement/mobileApps")][0]
+        self.assertNotIn("preInstallScript", created)
+        self.assertNotIn("postInstallScript", created)
+        self.assertFalse(any(p.endswith("/assign") for p, _ in bodies))
+        # the same recipe against the app that exists now: null for the scripts, and a look at its assignments
+        body = macos.metadata_body(load_project(d).intune)
+        self.assertEqual((body["preInstallScript"], body["postInstallScript"]), (None, None))
+        asked = []
+        g.get_all = lambda path: asked.append(path) or []
+        with mock.patch.object(workflow, "build", return_value=fake_build(self.tmp)):
+            workflow.publish_project(load_project(d), g, progress=lambda m: None)
+        self.assertEqual(asked, ["/deviceAppManagement/mobileApps/new-app/assignments"])
+        self.assertFalse(any(p.endswith("/assign") for p, _ in bodies))     # it has none: nothing to remove
+
     def test_every_upload_is_kept_in_the_history(self, _put):
         import hashlib
         from macpackager.state import upload_history

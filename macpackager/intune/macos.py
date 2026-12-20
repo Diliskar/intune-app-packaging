@@ -18,6 +18,7 @@ from .content import APPS, GUID, assign, upload_content
 from .graph import GraphClient, GraphError
 
 CAST = "microsoft.graph.macOSPkgApp"
+SCRIPT_KEYS = ("preInstallScript", "postInstallScript")
 
 
 class AppUnavailable(PackagingError):
@@ -51,10 +52,12 @@ def metadata_body(settings: IntuneSettings, icon: Optional[Path] = None) -> dict
         "ignoreVersionDetection": settings.ignore_version_detection,
         "minimumSupportedOperatingSystem": _min_os(settings.minimum_os),
     }
+    # A script the recipe doesn't have is sent as null, which removes it from the app (an empty
+    # scriptContent would leave an empty script there; tried against the tenant, 2026-12-20).
     for field, script in (("preInstallScript", settings.pre_install_script),
                           ("postInstallScript", settings.post_install_script)):
-        if script:
-            body[field] = {"@odata.type": "#microsoft.graph.macOSAppScript", "scriptContent": _b64file(script)}
+        body[field] = {"@odata.type": "#microsoft.graph.macOSAppScript", "scriptContent": _b64file(script)} \
+            if script else None
     icon = settings.icon or icon
     if icon and Path(icon).is_file():
         body["largeIcon"] = {"@odata.type": "#microsoft.graph.mimeContent",
@@ -106,7 +109,9 @@ def publish(graph: GraphClient, settings: IntuneSettings, build: BuildResult,
         graph.patch(f"{APPS}/{app_id}", app_body(settings, build))
         reporter.log("metadata and detection info updated")
     else:
-        app = graph.post(APPS, app_body(settings, build))
+        # A new app has no scripts to remove: leave the empty ones out, as before.
+        body = {k: v for k, v in app_body(settings, build).items() if not (k in SCRIPT_KEYS and v is None)}
+        app = graph.post(APPS, body)
         app_id = app["id"]
         reporter.log(f"created app {app_id} ({settings.display_name})")
         if on_created:
@@ -114,12 +119,16 @@ def publish(graph: GraphClient, settings: IntuneSettings, build: BuildResult,
         cv_id = upload_content(graph, app_id, build.pkg_path, CAST, reporter)
     if on_uploaded:
         on_uploaded(app_id, cv_id)
-    assign(graph, app_id, settings.assignments, reporter)
+    assign(graph, app_id, settings.assignments, reporter, existing=bool(settings.app_id))
     return app_id, cv_id
 
 
 def update_metadata(graph: GraphClient, settings: IntuneSettings, progress: ProgressLike = None) -> None:
-    """Update metadata, Intune scripts and assignments of settings.app_id without new content."""
+    """Update metadata, Intune scripts and assignments of settings.app_id without new content.
+
+    Intune refuses this for an app that has no committed package yet (PublishingState is not
+    'Published'); workflow.publish_project only comes here for an app with an upload on record.
+    """
     reporter = as_reporter(progress)
     graph.patch(f"{APPS}/{settings.app_id}", metadata_body(settings))
     reporter.log(f"metadata updated on {settings.app_id}")

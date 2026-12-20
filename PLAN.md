@@ -299,10 +299,14 @@ Still to do for phase 2:
   package (pkgbuild's default for a bundle is to upgrade only). That has to be tried on a
   test Mac first, and the answer decides whether a rollback needs a differently built
   package. `macpackager upload <project> dist/<old>.pkg` already does the upload by hand.
-- Two things a publish leaves alone, found while writing the preview and shown there. Whether
-  they should change is the user's decision (they change what a publish does to an app):
-  a recipe without assignments does not remove the app's assignments, and an Intune script
-  removed from the recipe is not removed from the app.
+- **Decided (user, 2026-12-20) and built: the recipe also takes away.** Until then a recipe
+  without assignments left the app's assignments alone, and an Intune script removed from
+  the recipe stayed on the app. Now a publish removes both. Tried on a throwaway app in the
+  tenant first: `PATCH` with `"preInstallScript": null` removes the script (an empty
+  `scriptContent` leaves an empty script object), and `POST /assign` with an empty list
+  removes all assignments. An app without a committed package refuses both ("PublishingState
+  is not 'Published'"). The empty `/assign` is only sent when the app has assignments, and
+  the log says how many went.
 - Optionally, *supersedence-like* behaviour: Intune has no macOS supersedence, so
   updating in place is the model.
 

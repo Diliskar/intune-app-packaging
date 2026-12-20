@@ -495,14 +495,16 @@ const settle = async () => {{ for (let i = 0; i < 50; i++) await null; }};
                       assignments: [{ change: null, intent: "required", target: "allDevices", name: "All devices", exclude: false }] });
   stores.auth.signedIn = false;
   await view.publish();
-  const first = { head: view.planAssignHead, change: view.planChange(null), expired };
+  const first = { head: view.planAssignHead, change: view.planChange(null), expired, loud: view.planAssignWarns };
+  view.planView.assignments = [];               // nothing in the recipe, and Intune not read: said loudly
+  const blind = [view.planAssignHead, view.planAssignWarns];
   view.planSignIn();                            // "Sign in to compare": the preview comes back by itself
   const waiting = { open: view.planView, signIns, calls: planCalls.length };
-  planAnswer = plan({ assignment_mode: "untouched" });
+  planAnswer = plan({ assignment_mode: "clear", assignments: [{ change: "remove", intent: "required", target: "allUsers", name: "All users", exclude: false }] });
   stores.auth.signedIn = true;
   view.onAuthChanged(true);
   await settle();
-  const back = { open: !!view.planView, calls: planCalls.length, head: view.planAssignHead, button: view.planButton };
+  const back = { open: !!view.planView, calls: planCalls.length, head: view.planAssignHead, button: view.planButton, loud: view.planAssignWarns };
   view.planView = null;
   view.onAuthChanged(true);                     // any later sign-in: nothing opens
   await settle();
@@ -510,13 +512,14 @@ const settle = async () => {{ for (let i = 0; i < 50; i++) await null; }};
   planAnswer = plan({ signed_in: false, compared: false });
   await view.publish();
   await view.confirmPublish();                  // still possible: the job asks for the sign-in itself
-  return { first, waiting, back, later: planCalls.length, expired, published: published() };
+  return { first, blind, waiting, back, later: planCalls.length, expired, published: published() };
 """)
         self.assertEqual(r["first"], {"head": "Publish replaces whatever assignments the app has in Intune with these:",
-                                      "change": None, "expired": 0})
+                                      "change": None, "expired": 0, "loud": False})
+        self.assertEqual(r["blind"], ["The recipe has no assignments, so Publish removes whatever assignments the app has in Intune.", True])
         self.assertEqual(r["waiting"], {"open": None, "signIns": 1, "calls": 1})
-        self.assertEqual(r["back"], {"open": True, "calls": 2, "button": "Publish",
-                                     "head": "The recipe has no assignments, so Publish leaves the app's assignments in Intune as they are."})
+        self.assertEqual(r["back"], {"open": True, "calls": 2, "button": "Publish", "loud": True,
+                                     "head": "The recipe has no assignments, so Publish removes all that the app has in Intune:"})
         self.assertEqual((r["later"], r["expired"], r["published"]), (3, 1, 1))
 
     def test_results_belong_to_the_list_they_were_made_for(self):

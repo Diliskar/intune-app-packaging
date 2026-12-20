@@ -669,6 +669,7 @@
                       </template>
                     </tbody>
                   </table>
+                  <small class="muted">An Intune script removed here is removed from the app in Intune at the next Publish. The file stays in the project.</small>
                   <template x-if="editor">
                     <div class="script-editor">
                       <div class="row"><strong x-text="editor.slot.label"></strong>
@@ -722,8 +723,8 @@
 
                 <!-- 5 Assignments -->
                 <section class="card form" x-show="tab === 'assign'">
-                  <p class="note small">Publish replaces all assignments of the app in Intune with this list. An empty list is the
-                    exception: it changes nothing in Intune.</p>
+                  <p class="note small">Publish replaces all assignments of the app in Intune with this list. An empty list removes
+                    them all.</p>
                   <p class="muted small" x-show="!$store.auth.signedIn">Sign in to search groups by name. You can also type a group name or object id.</p>
                   <table class="table edit-table" x-show="draft.intune.assignments.length">
                     <thead><tr><th>Intent</th><th>Target</th><th>Exclude</th><th></th></tr></thead>
@@ -883,8 +884,8 @@
               <div class="card">
                 <h3><span class="step">5</span> Assignments</h3>
                 <p class="muted" x-show="!assignments.length && !detail.app_id">No assignments: the app is not deployed to anyone.</p>
-                <p class="note small" x-show="!assignments.length && detail.app_id">No assignments in the recipe: Publish leaves the app's assignments
-                  in Intune as they are. The preview that Publish opens shows them.</p>
+                <p class="note small" x-show="!assignments.length && detail.app_id">No assignments: Publish removes any that the app has in Intune,
+                  so it is not deployed to anyone. The preview that Publish opens shows which.</p>
                 <table class="table" x-show="assignments.length">
                   <thead><tr><th>Intent</th><th>Target</th><th></th></tr></thead>
                   <tbody>
@@ -1012,7 +1013,7 @@
                         <tr>
                           <td class="nowrap" x-text="m.label"></td>
                           <template x-if="m.note">
-                            <td colspan="2" :class="m.change === 'stays' ? 'warn-text' : ''" x-text="m.note"></td>
+                            <td colspan="2" :class="m.change === 'removed' ? 'warn-text' : ''" x-text="m.note"></td>
                           </template>
                           <template x-if="!m.note">
                             <td class="wrap plan-value del" x-text="m.before || '—'"></td>
@@ -1029,7 +1030,7 @@
 
               <section>
                 <h4>Assignments</h4>
-                <p :class="planView.assignment_mode === 'untouched' ? 'note warn-note small' : 'muted'" x-text="planAssignHead"></p>
+                <p :class="planAssignWarns ? 'note warn-note small' : 'muted'" x-text="planAssignHead"></p>
                 <table class="table plan-table" x-show="planView.assignments.length > 0">
                   <tbody>
                     <template x-for="(a, i) in planView.assignments" :key="i">

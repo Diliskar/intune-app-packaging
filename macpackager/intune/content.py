@@ -196,11 +196,24 @@ def assignment_body(graph: GraphClient, assignments: List[Assignment]) -> dict:
 
 
 def assign(graph: GraphClient, app_id: str, assignments: List[Assignment],
-           progress: ProgressLike = None) -> None:
-    """Set the app's assignments. Note: /assign REPLACES all existing assignments."""
+           progress: ProgressLike = None, existing: bool = True) -> None:
+    """Make `assignments` the app's assignments. /assign REPLACES all that the app has.
+
+    An empty list therefore removes them all (tried against the tenant, 2026-12-20). It is only
+    sent when there is something to remove, and that is said: taking an app away from everybody
+    should not pass unnoticed. existing=False: the app was just created and has none.
+    """
+    reporter = as_reporter(progress)
     if assignments:
         graph.post(f"{APPS}/{app_id}/assign", assignment_body(graph, assignments))
-        as_reporter(progress).log(f"set {len(assignments)} assignment(s)")
+        reporter.log(f"set {len(assignments)} assignment(s)")
+        return
+    if not existing:
+        return
+    current = graph.get_all(f"{APPS}/{app_id}/assignments")
+    if current:
+        graph.post(f"{APPS}/{app_id}/assign", {"mobileAppAssignments": []})
+        reporter.warn(f"removed all {len(current)} assignment(s) of the app: the recipe has none")
 
 
 def portal_url(app_id: str) -> str:

@@ -225,12 +225,16 @@ without changing anything:
 - the assignments: `+` new, `-` removed, `=` unchanged, `~` kept but its assignment filter is
   dropped (recipes don't hold filters).
 
-Two things a publish does *not* do are said there, because they are easy to get wrong:
+The recipe is the whole truth for what it holds, and that includes what it no longer holds:
 
-- **A recipe without assignments leaves the app's assignments in Intune as they are.** It
-  does not remove them. To take an app away from everybody, remove the assignments in Intune.
-- **An Intune script that was removed from the recipe stays on the app.** Publish only sends
-  the scripts the recipe has.
+- **A recipe without assignments removes the app's assignments in Intune**, so the app is
+  not deployed to anyone. The preview lists them as removed and warns; the publish log says
+  how many were removed.
+- **An Intune script that was removed from the recipe is removed from the app.**
+
+Not everything is taken away like that: an icon the recipe doesn't name is left as it is in
+Intune (or replaced by the app's own icon when a new package is uploaded), and categories,
+scope tags and the featured flag are never touched.
 
 It also warns when the package in Intune is not the one the project uploaded last (somebody
 uploaded from another Mac, or in the portal).
@@ -274,7 +278,9 @@ in Intune, and publishing the project unchanged sends Intune the values it alrea
 - **What a recipe can't hold is listed as a warning**, at the import and again at the first
   publish: assignment filters, the intent `availableWithoutEnrollment`, targets other than
   groups, All users and All devices, and icons that are neither PNG nor JPEG. This matters
-  because publishing replaces all assignments of the app with the recipe's list.
+  because publishing replaces all assignments of the app with the recipe's list, also when
+  that list is empty: an app whose assignments could not be taken over would lose them all.
+  Look at the preview before the first publish of an imported app.
 - Categories, scope tags and the featured flag are neither imported nor touched by a publish.
 - Only apps of the type *macOS app (PKG)* can be imported. A DMG or line-of-business app
   can't be updated as one; it needs a new app.
@@ -329,7 +335,8 @@ else the *Projects folder* setting, else `./projects` (see
   next to the tree edits the selected file's destination, source and mode. What the
   installer installs is known after the wizard, a Build or **Inspect the installer**; for a
   vendor pkg that is the bundles it declares, not every single file.
-- **Assignments:** groups are searched by name. When signed in, each row shows what the
+- **Assignments:** an empty list removes all assignments of the app at the next Publish; a
+  removed Intune script (Scripts tab) is removed from the app. Groups are searched by name. When signed in, each row shows what the
   group holds (*12 users*, *dynamic device group*) and any problem from the check that
   Publish runs (see [Usage](#usage)). The Publish preview runs that check too: a group that
   can't be resolved stops it, a warning is shown with the assignment.
