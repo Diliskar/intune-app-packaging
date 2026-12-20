@@ -27,11 +27,12 @@ from ..events import ProgressLike, Reporter, as_reporter
 from ..project import Assignment
 from ..util import PackagingError
 from .encrypt import encrypt_file
-from .graph import GraphClient, GraphError
+from .graph import GraphClient, GraphError, network_reason
 
 APPS = "/deviceAppManagement/mobileApps"
 BLOCK_SIZE = 6 * 1024 * 1024
 SAS_RENEW_AFTER = 7 * 60  # SAS URIs are short-lived; renew well before expiry
+PUT_ATTEMPTS = 5
 GUID = re.compile(r"^[0-9a-fA-F-]{36}$")
 SPECIAL_TARGETS = ("allDevices", "allUsers")
 
@@ -49,6 +50,25 @@ def _wait_for(graph: GraphClient, file_url: str, stage: str, timeout: int = 600)
     raise PackagingError(f"timed out waiting for {stage}Success")
 
 
+def _put(url: str, data: bytes, headers: dict, timeout: int, what: str, reporter: Reporter) -> None:
+    """PUT to Azure storage; a failed or interrupted request is repeated, so a dropped
+    connection doesn't throw away a long upload. The URL carries the upload signature
+    and is kept out of every message."""
+    for attempt in range(PUT_ATTEMPTS):
+        try:
+            r = requests.put(url, data=data, headers=headers, timeout=timeout)
+            if r.ok:
+                return
+            problem = f"{r.status_code} {r.text[:300]}"
+        except requests.RequestException as exc:
+            problem = network_reason(exc)
+        if attempt == PUT_ATTEMPTS - 1:
+            raise PackagingError(f"{what} failed: {problem}")
+        wait = min(2 ** attempt, 30)
+        reporter.warn(f"{what} failed ({problem}): trying again in {wait}s")
+        time.sleep(wait)
+
+
 def _upload_blob(graph: GraphClient, file_url: str, sas_uri: str, path: Path, reporter: Reporter) -> None:
     size = path.stat().st_size
     total = (size + BLOCK_SIZE - 1) // BLOCK_SIZE
@@ -63,23 +83,15 @@ def _upload_blob(graph: GraphClient, file_url: str, sas_uri: str, path: Path, re
                 sas_time = time.time()
             chunk = fh.read(BLOCK_SIZE)
             block_id = base64.b64encode(f"{i:06d}".encode()).decode()
-            for attempt in range(3):
-                r = requests.put(f"{sas_uri}&comp=block&blockid={quote(block_id)}", data=chunk,
-                                 headers={"x-ms-blob-type": "BlockBlob"}, timeout=300)
-                if r.ok:
-                    break
-                if attempt == 2:
-                    raise PackagingError(f"block upload failed: {r.status_code} {r.text[:300]}")
-                time.sleep(2 ** attempt)
+            _put(f"{sas_uri}&comp=block&blockid={quote(block_id)}", chunk, {"x-ms-blob-type": "BlockBlob"}, 300,
+                 f"upload of block {i + 1} of {total}", reporter)
             block_ids.append(block_id)
             task.advance(len(chunk))
 
     xml = '<?xml version="1.0" encoding="utf-8"?><BlockList>' + \
         "".join(f"<Latest>{b}</Latest>" for b in block_ids) + "</BlockList>"
-    r = requests.put(f"{sas_uri}&comp=blocklist", data=xml.encode(),
-                     headers={"Content-Type": "application/xml"}, timeout=120)
-    if not r.ok:
-        raise PackagingError(f"block list commit failed: {r.status_code} {r.text[:300]}")
+    _put(f"{sas_uri}&comp=blocklist", xml.encode(), {"Content-Type": "application/xml"}, 120,
+         "block list commit", reporter)
 
 
 def upload_content(graph: GraphClient, app_id: str, file: Path, cast: str,

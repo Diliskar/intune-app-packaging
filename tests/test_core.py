@@ -88,6 +88,8 @@ intune:
         self.assertEqual(res.version, "1.2.3")
         self.assertEqual(res.bundles[0].bundle_id, "com.example.demo")
         self.assertEqual(res.bundles[0].install_path, "/Applications/Demo.app")
+        self.assertEqual(res.contents, {"kind": "app", "inner": "Demo.app", "pkg_identifier": None, "items": [
+            {"path": "/Applications/Demo.app", "bundle_id": "com.example.demo", "version": "1.2.3"}]})
 
         x = expand(res.pkg_path, self.tmp / "x")
         comp = x / "com.example.pkg.demo.pkg"
@@ -118,6 +120,8 @@ intune:
         res = build(load_project(bare), self.tmp / "dist2")
         self.assertTrue(res.passthrough)
         self.assertEqual(res.pkg_path.read_bytes(), first.pkg_path.read_bytes())
+        self.assertEqual((res.contents["kind"], res.contents["inner"], [i["path"] for i in res.contents["items"]]),
+                         ("pkg", first.pkg_path.name, ["/Applications/Demo.app"]))
 
         # pkg source with an extra file -> vendor components + our component
         (bare / "extra.txt").write_text("x")
@@ -128,6 +132,34 @@ intune:
         self.assertFalse(res.passthrough)
         self.assertEqual(res.components, ["com.example.pkg.demo.pkg", "com.example.pkg.wrapped.pkg"])
         self.assertEqual(res.bundles[0].bundle_id, "com.example.demo")
+
+    def test_a_build_remembers_what_the_installer_contains(self):
+        import os
+        from macpackager import workflow
+        from macpackager.state import load_contents, load_state, save_state
+        project = load_project(self.proj)
+        self.assertIsNone(load_contents(project))
+        save_state(project, app_id="x")
+        stamp = load_state(project)["updated"]
+        workflow.build_project(project, progress=lambda m: None)
+        got = load_contents(project)
+        self.assertEqual((got["kind"], got["inner"], got["items"][0]["bundle_id"]), ("app", "Demo.app", "com.example.demo"))
+        self.assertNotIn("sig", got)
+        self.assertEqual(load_state(project)["updated"], stamp)        # "last upload" is not touched
+        self.assertEqual(load_state(project)["app_id"], "x")
+        # another installer at the same path (a new download): what was known no longer applies
+        st = self.app.stat()
+        os.utime(self.app, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        self.assertIsNone(load_contents(project))
+
+    def test_nested_bundles_are_not_listed_separately(self):
+        from macpackager.sources import BundleInfo, SourceInfo, describe_contents
+        src = SourceInfo(kind="pkg", path=Path("/x/Vendor.pkg"), pkg_identifier="com.vendor.pkg", bundles=[
+            BundleInfo("com.vendor.app", "2.0", "/Applications/Vendor.app"),
+            BundleInfo("com.vendor.helper", "2.0", "/Applications/Vendor.app/Contents/Library/Helper.app"),
+            BundleInfo("com.vendor.plugin", "1.0", "/Library/Internet Plug-Ins/Vendor.plugin/")])
+        self.assertEqual([i["path"] for i in describe_contents(src)["items"]],
+                         ["/Applications/Vendor.app", "/Library/Internet Plug-Ins/Vendor.plugin"])
 
     def test_quarantine_is_stripped(self):
         subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Test;", str(self.app)],

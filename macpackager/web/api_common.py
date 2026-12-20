@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api")
 # Bump when the API changes in a way the frontend depends on. The page compares it with
 # its own EXPECTED_API_VERSION: static files are re-read on every request, Python code
 # only on restart, so after an update the page can be newer than the running server.
-API_VERSION = 7
+API_VERSION = 8
 
 PLATFORMS = [
     {"id": "macos", "label": "macOS", "enabled": True},
@@ -92,6 +92,31 @@ class GroupIds(BaseModel):
 def group_names(body: GroupIds, ctx: WebContext = Depends(get_ctx)):
     from ..intune.content import group_names as lookup
     return lookup(ctx.auth.graph(), body.ids)
+
+
+class AssignmentIn(BaseModel):
+    intent: str = "required"
+    group: str
+    exclude: bool = False
+
+
+class GroupCheckIn(BaseModel):
+    assignments: List[AssignmentIn]
+
+
+@router.post("/groups/check")
+def groups_check(body: GroupCheckIn, ctx: WebContext = Depends(get_ctx)):
+    """Look the assignment groups up in Entra ID: one result per assignment (intune/groups.py)."""
+    from ..intune.groups import check_assignments
+    from ..project import VALID_INTENTS, Assignment
+    if len(body.assignments) > 100:
+        raise HTTPException(400, "too many assignments")
+    items = []
+    for a in body.assignments:
+        if a.intent not in VALID_INTENTS or not a.group.strip():
+            raise HTTPException(400, f"invalid assignment: {a.intent!r} {a.group!r}")
+        items.append(Assignment(intent=a.intent, target=a.group.strip(), exclude=a.exclude))
+    return [c.to_dict() for c in check_assignments(ctx.auth.graph(), items)]
 
 
 # -- jobs ----------------------------------------------------------------------------

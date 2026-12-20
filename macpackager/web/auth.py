@@ -149,4 +149,7 @@ class AuthService:
 
     def graph(self, interactive: bool = False) -> GraphClient:
         """Graph client for API requests (silent) or jobs (interactive allowed)."""
-        return GraphClient(self.provider if interactive else self.silent_token)
+        if interactive:
+            return GraphClient(self.provider)
+        # A page request: answer within seconds, also when Graph throttles or is unreachable.
+        return GraphClient(self.silent_token, retries=2, max_wait=5)

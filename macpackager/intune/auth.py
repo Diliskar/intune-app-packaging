@@ -17,6 +17,7 @@ Interactive sign-in, when no cached token can be refreshed:
 """
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import msal
+import requests
 
 from ..config import CONFIG_PATH, DEFAULT_SIGN_IN, SIGN_IN_METHODS, load_config, resolve_intune
 from ..util import PackagingError
@@ -48,6 +50,16 @@ _ERROR_PAGE = _PAGE.format("Sign-in failed. $error: $error_description<br><br>"
 
 class SignInCancelled(PackagingError):
     pass
+
+
+@contextlib.contextmanager
+def _sign_in_service():
+    """MSAL talks to login.microsoftonline.com with requests: say so when that is unreachable."""
+    try:
+        yield
+    except requests.RequestException as exc:
+        raise PackagingError("could not reach Microsoft's sign-in service (login.microsoftonline.com): "
+                             "check the network connection") from exc
 
 
 DeviceCodeCallback = Callable[[dict], None]
@@ -120,10 +132,11 @@ class TokenProvider:
         """(token result, account) from the cache / a refresh token, else (None, first account)."""
         accounts = self.app.get_accounts()
         # The cache can hold accounts of another tenant or app registration: try each.
-        for account in accounts:
-            result = self.app.acquire_token_silent(DELEGATED_SCOPES, account=account)
-            if result and "access_token" in result:
-                return result, account
+        with _sign_in_service():
+            for account in accounts:
+                result = self.app.acquire_token_silent(DELEGATED_SCOPES, account=account)
+                if result and "access_token" in result:
+                    return result, account
         return None, accounts[0] if accounts else None
 
     def status(self) -> dict:
@@ -165,12 +178,14 @@ class TokenProvider:
         self._cancel.set()
 
     def _device_code_flow(self) -> dict:
-        flow = self.app.initiate_device_flow(scopes=DELEGATED_SCOPES)
+        with _sign_in_service():
+            flow = self.app.initiate_device_flow(scopes=DELEGATED_SCOPES)
         if "user_code" not in flow:
             raise PackagingError(f"device flow failed: {flow.get('error_description', flow)}")
         self.on_device_code(flow)
-        result = self.app.acquire_token_by_device_flow(
-            flow, exit_condition=lambda f: self._cancel.is_set() or time.time() > f.get("expires_at", 0))
+        with _sign_in_service():
+            result = self.app.acquire_token_by_device_flow(
+                flow, exit_condition=lambda f: self._cancel.is_set() or time.time() > f.get("expires_at", 0))
         if self._cancel.is_set():
             raise SignInCancelled("sign-in cancelled")
         return result
@@ -220,7 +235,8 @@ class TokenProvider:
     def __call__(self, method: Optional[str] = None) -> str:
         """An access token; signs in interactively (with `method`) if none can be had silently."""
         if self.confidential:
-            result = self.app.acquire_token_for_client(scopes=APP_SCOPES)
+            with _sign_in_service():
+                result = self.app.acquire_token_for_client(scopes=APP_SCOPES)
         else:
             result, _ = self._silent()
             if not result:

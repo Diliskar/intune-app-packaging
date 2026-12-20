@@ -73,6 +73,37 @@ def save_state(project: Project, **values) -> None:
     (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
 
 
+# -- what the installer contains (payload tree in the web UI) --------------------------
+# Finding out means mounting the disk image or expanding the pkg, so the answer of the last
+# build or inspection is kept, together with the identity of the installer file it is for.
+
+def source_signature(source: Path) -> Optional[list]:
+    """[name, size, mtime] of the installer; None if it isn't there."""
+    try:
+        st = source.stat()
+    except OSError:
+        return None
+    return [source.name, st.st_size if source.is_file() else 0, st.st_mtime_ns]
+
+
+def save_contents(project: Project, contents: dict) -> None:
+    """Keep sources.describe_contents() for this installer. `updated` (the last upload) is left alone."""
+    sig = source_signature(project.source)
+    if sig is None:
+        return
+    state = load_state(project)
+    state["installer"] = {**contents, "sig": sig}
+    (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
+
+
+def load_contents(project: Project) -> Optional[dict]:
+    """The kept contents, or None if unknown or the installer file is another one by now."""
+    info = load_state(project).get("installer")
+    if not isinstance(info, dict) or info.get("sig") != source_signature(project.source):
+        return None
+    return {k: v for k, v in info.items() if k != "sig"}
+
+
 # -- cached fingerprint (web UI: project list refreshes often, sources can be GBs) --
 
 _FP_CACHE: dict = {}

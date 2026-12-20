@@ -1,6 +1,11 @@
 // Small API client shared by all pages/platform modules.
 // - every request is same-origin and carries the session cookie automatically
 // - state-changing requests add the X-Macpackager header (CSRF protection, see app.py)
+// - api.hooks tell the app shell what every request learns about the server:
+//     offline()    no answer at all (the server stopped, or the Mac is asleep)
+//     online()     it answered (whatever the answer was)
+//     locked()     it answered 401 session_locked: it was restarted, this page is from the earlier run
+//     signedOut()  it answered 401 not_signed_in: the Microsoft session is gone
 "use strict";
 
 const api = (() => {
@@ -13,6 +18,9 @@ const api = (() => {
     }
   }
 
+  const hooks = { offline: null, online: null, locked: null, signedOut: null };
+  const tell = (name) => { if (hooks[name]) hooks[name](); };
+
   async function request(method, url, body) {
     const opts = { method, headers: {}, credentials: "same-origin" };
     if (method !== "GET") opts.headers["X-Macpackager"] = "1";
@@ -22,23 +30,45 @@ const api = (() => {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
-    const resp = await fetch(url, opts);
-    const text = await resp.text();
+    let resp, text;
+    try {
+      resp = await fetch(url, opts);
+      text = await resp.text();
+    } catch {
+      tell("offline");
+      throw new ApiError(0, { detail: "no connection to the macpackager server", code: "offline" });
+    }
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
-    if (!resp.ok) throw new ApiError(resp.status, data);
+    // A restarted server answers, but not to this page: that is "locked", not "back".
+    const locked = resp.status === 401 && data && data.code === "session_locked";
+    tell(locked ? "locked" : "online");
+    if (!resp.ok) {
+      if (resp.status === 401 && data && data.code === "not_signed_in") tell("signedOut");
+      throw new ApiError(resp.status, data);
+    }
     return data;
   }
 
   // Follow a job's server-sent events. handlers: {log, progress, stage, status, device_code, browser_signin, signin_end, end, ...}
-  // Returns the EventSource; it reconnects (and resumes via Last-Event-ID) on its own.
+  // Returns the EventSource; it reconnects (and resumes via Last-Event-ID) on its own. Two handlers
+  // are about the stream itself, not the job:
+  //   open()          connected, also again after an interruption
+  //   error(closed)   interrupted. closed = false: the browser is reconnecting. closed = true: it gave
+  //                   up, because the server answered with an error (restarted: the job is unknown).
   function followJob(jobId, handlers) {
     const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
     for (const kind of Object.keys(handlers)) {
-      if (kind === "end") continue;
+      if (kind === "end" || kind === "open" || kind === "error") continue;
       es.addEventListener(kind, (ev) => handlers[kind](JSON.parse(ev.data)));
     }
     es.addEventListener("end", () => { es.close(); handlers.end && handlers.end(); });
+    es.onopen = () => { handlers.open && handlers.open(); };
+    es.onerror = () => {
+      const closed = es.readyState === 2;
+      if (closed) es.close();
+      handlers.error && handlers.error(closed);
+    };
     return es;
   }
 
@@ -56,7 +86,10 @@ const api = (() => {
         if (xhr.status >= 200 && xhr.status < 300) resolve(data);
         else reject(new ApiError(xhr.status, data));
       };
-      xhr.onerror = () => reject(new ApiError(0, { detail: "upload failed (network error)" }));
+      xhr.onerror = () => {
+        tell("offline");
+        reject(new ApiError(0, { detail: "upload failed: no connection to the macpackager server", code: "offline" }));
+      };
       const form = new FormData();
       form.append("file", file, file.name);
       xhr.send(form);
@@ -65,6 +98,7 @@ const api = (() => {
 
   return {
     ApiError,
+    hooks,
     upload,
     get: (url) => request("GET", url),
     post: (url, body) => request("POST", url, body),

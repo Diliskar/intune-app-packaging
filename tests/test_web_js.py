@@ -223,6 +223,27 @@ class SyntaxTest(unittest.TestCase):
                         self.assertRegex(operand, r"^(!|\(|.*(===|!==|>|<|>=|<=)|busy$|saving$|\$store\.\w+\.\w+$)",
                                          f"operand {operand!r} may not be a boolean; wrap it in !!(...)")
 
+    def test_index_html_tags_are_balanced(self):
+        # A template or div closed in the wrong place still "works" in a browser, in surprising ways.
+        void = {"meta", "link", "input", "br", "img", "option", "hr"}
+        problems, stack = [], []
+
+        class Balance(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag not in void:
+                    stack.append((tag, self.getpos()[0]))
+
+            def handle_endtag(self, tag):
+                if tag in void:
+                    return
+                if not stack or stack[-1][0] != tag:
+                    problems.append(f"line {self.getpos()[0]}: </{tag}> closes {stack[-1] if stack else 'nothing'}")
+                else:
+                    stack.pop()
+
+        Balance().feed((STATIC / "index.html").read_text())
+        self.assertEqual((problems, stack), ([], []))
+
     def test_alpine_expressions_parse(self):
         parser = _Attrs()
         parser.feed((STATIC / "index.html").read_text())
@@ -253,10 +274,14 @@ class URLSearchParams {
 const document = { addEventListener(n, f) { listeners[n] = f; } };
 const Alpine = { store(name, value) { if (value !== undefined) stores[name] = value; return stores[name]; } };
 var setTimeout = () => 0;      // toasts dismiss themselves after seconds; jsc would wait for that
+const intervals = [];
+var setInterval = (f) => intervals.push(f);
+var clearInterval = (id) => { intervals[id - 1] = null; };
 let confirmAnswer = true;
 const confirm = (message) => { confirms.push(message); return confirmAnswer; };
 let server = null;
 const api = {
+  hooks: {},
   async get(url) { calls.push(["GET", url]); return JSON.parse(JSON.stringify(server)); },
   async put(url, body) {
     calls.push(["PUT", url, body]);
@@ -358,6 +383,550 @@ const puts = () => calls.filter((c) => c[0] === "PUT").map((c) => c[2]);
 """)
         self.assertEqual(r, {"selectable": [False, False], "open": True, "chosen": "/Users/a", "error": None,
                              "browsed": ["/api/fs/browse?path=%2FUsers%2Fa%2Fgone", "/api/fs/browse?path=%2FUsers%2Fa%2Fsub"]})
+
+
+@unittest.skipUnless(JSC.exists(), "JavaScriptCore (jsc) not available")
+class MacosViewTest(unittest.TestCase):
+    """The macOS view's logic (platform/macos.js) with the real stores, without a browser."""
+
+    DETAIL = {"name": "demo", "app_id": None, "recipe": {"name": "Demo", "source": "a.pkg", "identifier": "com.x.demo",
+              "intune": {"displayName": "Demo", "assignments": [
+                  {"intent": "available", "group": "10000000-0000-0000-0000-000000000000"},
+                  {"intent": "required", "group": "allDevices"}]}}}
+
+    def run_js(self, body: str) -> dict:
+        out = jsc(SHELL_STUBS + "var clearTimeout = () => {};\n"
+                  + "".join((STATIC / f).read_text() for f in ("app.js", "platform/macos-recipe.js", "platform/macos.js"))
+                  + f"""
+server = {json.dumps(self.DETAIL)};
+listeners["alpine:init"]();
+const posts = [], followed = [];
+let checkResult = [];
+api.post = async (url, body) => {{
+  posts.push([url, body]);
+  if (url === "/api/groups/check") {{
+    if (checkResult instanceof Error) throw checkResult;
+    return typeof checkResult === "function" ? checkResult(body) : checkResult;
+  }}
+  return {{ id: "job1", kind: "publish", project: "demo", status: "queued" }};
+}};
+stores.console.follow = (job) => followed.push(job.id);
+stores.auth.signedIn = true;
+const view = macosView();
+view.selected = "demo";
+view.detail = JSON.parse(JSON.stringify(server));
+const result = (over) => ({{ level: "ok", message: "", group_id: null, display_name: null, kind: null, summary: "", ...over }});
+const checks = () => posts.filter((p) => p[0] === "/api/groups/check");
+const published = () => posts.filter((p) => p[0].endsWith("/publish")).length;
+const toasts = () => stores.toast.items.map((t) => [t.kind, t.message]);
+(async () => {{
+{body}
+}})().then((r) => print(JSON.stringify(r)), (e) => print(JSON.stringify({{ threw: String(e) + (e.stack || "") }})));
+""")
+        r = json.loads(out)
+        self.assertNotIn("threw", r if isinstance(r, dict) else {}, r)
+        return r
+
+    def test_publish_shows_warnings_before_it_starts(self):
+        r = self.run_js("""
+  checkResult = [result({ level: "warning", message: "'Mac - Devices' holds devices only.", group_id: "10000000-0000-0000-0000-000000000000",
+                          display_name: "Mac - Devices", kind: "device", summary: "3 devices" }), result({ kind: "device" })];
+  confirmAnswer = false;
+  await view.publish();
+  const refused = published();
+  confirmAnswer = true;
+  await view.publish();
+  return { sent: checks()[0][1], confirms, refused, published: published(), followed, busy: view.preflighting,
+           name: view.groupLabel("10000000-0000-0000-0000-000000000000"),
+           shown: [view.checkMessage(0), view.checkClass(0), view.checkSummary(0), view.checkMessage(1)] };
+""")
+        self.assertEqual(r["sent"], {"assignments": [
+            {"intent": "available", "group": "10000000-0000-0000-0000-000000000000", "exclude": False},
+            {"intent": "required", "group": "allDevices", "exclude": False}]})
+        self.assertIn("Warning:\n• 'Mac - Devices' holds devices only.", r["confirms"][0])
+        self.assertTrue(r["confirms"][0].endswith("Publish anyway?"))
+        self.assertEqual((r["refused"], r["published"], r["followed"], r["busy"]), (0, 1, ["job1"], False))
+        self.assertEqual(r["name"], "Mac - Devices")
+        self.assertEqual(r["shown"], ["'Mac - Devices' holds devices only.", "warn-text", "", ""])
+
+    def test_publish_is_refused_while_a_group_does_not_resolve(self):
+        r = self.run_js("""
+  checkResult = [result({ level: "error", message: "no group is named 'Nobody' in Entra ID" }), result({})];
+  await view.publish();
+  return { confirms, published: published(), toasts: toasts(), cls: view.checkClass(0) };
+""")
+        self.assertEqual((r["confirms"], r["published"], r["cls"]), ([], 0, "err-text"))
+        self.assertEqual(r["toasts"][0][0], "err")
+        self.assertIn("no group is named 'Nobody'", r["toasts"][0][1])
+
+    def test_publish_goes_ahead_when_the_check_is_not_possible(self):
+        r = self.run_js("""
+  stores.auth.signedIn = false;                 // the job signs in and checks then
+  await view.publish();
+  const signedOut = { checks: checks().length, published: published() };
+  stores.auth.signedIn = true;
+  checkResult = new Error("network");
+  await view.publish();
+  return { signedOut, checks: checks().length, published: published(), error: view.groupCheck.error,
+           plain: confirms.every((c) => c.endsWith("Continue?")) };
+""")
+        self.assertEqual(r, {"signedOut": {"checks": 0, "published": 1}, "checks": 1, "published": 2,
+                             "error": "network", "plain": True})
+
+    def test_results_belong_to_the_list_they_were_made_for(self):
+        r = self.run_js("""
+  view.editing = true;
+  view.draft = macosDraftFromRecipe(view.detail.recipe);
+  view.draft.intune.assignments.unshift({ intent: "required", group: "", exclude: false });   // a row not filled in yet
+  checkResult = (body) => body.assignments.map((a) => result({ summary: a.group === "allDevices" ? "" : "3 devices",
+                                                               target: a.group, group_id: a.group }));
+  await view.runGroupCheck();
+  const rows = [0, 1, 2].map((i) => view.checkSummary(i));
+  const sent = checks()[0][1].assignments.length;
+  // a response that arrives after the list changed is dropped
+  let release;
+  checkResult = () => new Promise((resolve) => { release = () => resolve([result({ summary: "stale" }), result({})]); });
+  const pending = view.runGroupCheck();
+  view.draft.intune.assignments[1].intent = "required";
+  release();
+  const late = await pending;
+  // a typed name shows which group it resolved to
+  view.draft.intune.assignments[1].group = "Mac - Devices";
+  checkResult = [result({ target: "Mac - Devices", group_id: "10000000-0000-0000-0000-000000000000", summary: "3 devices" }), result({})];
+  await view.runGroupCheck();
+  const typed = view.checkSummary(1);
+  // only All devices / All users left: nothing to look up
+  view.draft.intune.assignments.splice(1, 1);
+  const before = checks().length;
+  const none = await view.runGroupCheck();
+  return { rows, sent, late, typed, calls: checks().length - before, none, left: [0, 1].map((i) => view.checkFor(i)) };
+""")
+        self.assertEqual(r["rows"], ["", "3 devices", ""])
+        self.assertEqual((r["sent"], r["late"], r["calls"], r["none"]), (2, None, 0, None))
+        self.assertEqual(r["typed"], "3 devices · 10000000-0000-0000-0000-000000000000")
+        self.assertEqual(r["left"], [None, None])
+
+    def test_summary_names_the_group_behind_a_typed_name(self):
+        r = self.run_js("""
+  view.detail.recipe.intune.assignments = [{ intent: "required", group: "Mac - Devices" }];
+  checkResult = [result({ target: "Mac - Devices", group_id: "10000000-0000-0000-0000-000000000000", summary: "3 devices" })];
+  await view.runGroupCheck();
+  return view.checkSummary(0);
+""")
+        self.assertEqual(r, "3 devices · 10000000-0000-0000-0000-000000000000")
+
+
+# A browser's network for the real api.js: fetch answers from `routes`, or fails while `net.down`;
+# EventSource objects are kept in `sources` so a test can interrupt them.
+NETWORK_STUBS = """
+const net = { down: false }, routes = {}, requests = [], sources = [];
+const fetch = async (url, opts) => {
+  requests.push([opts.method, url]);
+  if (net.down) throw new TypeError("Load failed");
+  const route = routes[url] || { status: 404, body: { detail: "not found" } };
+  const { status, body } = typeof route === "function" ? route(opts) : route;
+  return { ok: status < 400, status, text: async () => JSON.stringify(body) };
+};
+class EventSource {
+  constructor(url) { this.url = url; this.readyState = 0; this.handlers = {}; sources.push(this); }
+  addEventListener(kind, f) { this.handlers[kind] = f; }
+  close() { this.readyState = 2; }
+  fire(kind, data) { this.handlers[kind]({ data: JSON.stringify(data) }); }
+}
+class FormData {}
+const settle = async () => { for (let i = 0; i < 50; i++) await null; };
+"""
+
+
+@unittest.skipUnless(JSC.exists(), "JavaScriptCore (jsc) not available")
+class ConnectionTest(unittest.TestCase):
+    """What the page does when the server, the event stream or the Microsoft session goes away
+    (the real api.js and app.js stores on a fake network)."""
+
+    def run_js(self, body: str) -> dict:
+        stubs = SHELL_STUBS.split("let server = null;")[0]      # everything but the fake api
+        out = jsc(stubs + NETWORK_STUBS + (STATIC / "api.js").read_text() + (STATIC / "app.js").read_text() + f"""
+listeners["alpine:init"]();
+const conn = stores.conn, con = stores.console, auth = stores.auth, events = [];
+for (const name of ["server-back", "job-finished", "auth-changed"]) bus.addEventListener(name, (ev) => events.push(name));
+routes["/api/info"] = {{ status: 200, body: {{ api_version: EXPECTED_API_VERSION }} }};
+const toasts = () => stores.toast.items.map((t) => [t.kind, t.message]);
+const failed = async (promise) => {{ try {{ await promise; return null; }} catch (e) {{ return [e.status, e.code, e.message]; }} }};
+(async () => {{
+{body}
+}})().then((r) => print(JSON.stringify(r)), (e) => print(JSON.stringify({{ threw: String(e) + (e.stack || "") }})));
+""")
+        r = json.loads(out)
+        self.assertNotIn("threw", r if isinstance(r, dict) else {}, r)
+        return r
+
+    def test_server_gone_and_back(self):
+        r = self.run_js("""
+  net.down = true;
+  const error = await failed(api.get("/api/macos/projects"));
+  const down = { offline: conn.offline, polling: intervals.filter(Boolean).length };
+  await failed(api.get("/api/macos/projects"));              // more failures don't stack up timers
+  const still = intervals.filter(Boolean).length;
+  await intervals[0]();                                       // the poll, while still down
+  const polled = { offline: conn.offline, events: [...events] };
+  net.down = false;
+  await intervals[0]();
+  return { error, down, still, polled, offline: conn.offline, polling: intervals.filter(Boolean).length, events };
+""")
+        self.assertEqual(r["error"], [0, "offline", "no connection to the macpackager server"])
+        self.assertEqual((r["down"], r["still"]), ({"offline": True, "polling": 1}, 1))
+        self.assertEqual(r["polled"], {"offline": True, "events": []})
+        self.assertEqual((r["offline"], r["polling"], r["events"]), (False, 0, ["server-back"]))
+
+    def test_restarted_server_locks_the_page(self):
+        r = self.run_js("""
+  net.down = true;
+  await failed(api.get("/api/info"));
+  net.down = false;
+  routes["/api/info"] = { status: 401, body: { detail: "session locked", code: "session_locked" } };
+  await intervals[0]();
+  const state = { offline: conn.offline, locked: conn.locked, polling: intervals.filter(Boolean).length, events: [...events] };
+  net.down = true;                                            // and it stays that way
+  await failed(api.get("/api/info"));
+  return { state, offline: conn.offline, locked: conn.locked };
+""")
+        self.assertEqual(r["state"], {"offline": False, "locked": True, "polling": 0, "events": []})
+        self.assertEqual((r["offline"], r["locked"]), (False, True))
+
+    def test_interrupted_job_stream(self):
+        r = self.run_js("""
+  const job = { id: "j1", kind: "publish", title: "Publish demo", project: "demo", status: "running" };
+  con.follow(job);
+  sources[0].fire("log", { message: "uploading", ts: 1 });
+  sources[0].onerror();                                       // readyState 0: the browser reconnects by itself
+  await settle();
+  const interrupted = { reconnecting: con.reconnecting, running: !!con.running, probed: requests.some((q) => q[1] === "/api/info") };
+  sources[0].onopen();
+  const resumed = { reconnecting: con.reconnecting, lines: con.lines.length, sources: sources.length };
+
+  // the browser gives up (the server answers the stream with an error) but the job is still there
+  routes["/api/jobs/j1"] = { status: 200, body: { ...job, status: "succeeded", result: { uploaded: true } } };
+  sources[0].readyState = 2;
+  sources[0].onerror();
+  await settle();
+  const refollowed = { sources: sources.length, url: sources[1].url, lines: con.lines.length };
+  sources[1].fire("status", { status: "succeeded", result: { uploaded: true }, ts: 2 });
+  sources[1].handlers.end({});
+  const finished = { status: con.job.status, events: [...events] };
+
+  // the same, but the server was restarted: it doesn't know the job
+  events.length = 0;
+  con.follow({ ...job, id: "j2" });
+  routes["/api/jobs/j2"] = { status: 404, body: { detail: "no such job: j2" } };
+  sources[2].readyState = 2;
+  sources[2].onerror();
+  await settle();
+  return { interrupted, resumed, refollowed, finished,
+           lost: { status: con.job.status, running: !!con.running, events, last: con.lines.map((l) => l.level).slice(-2) } };
+""")
+        self.assertEqual(r["interrupted"], {"reconnecting": True, "running": True, "probed": True})
+        self.assertEqual(r["resumed"], {"reconnecting": False, "lines": 1, "sources": 1})
+        self.assertEqual(r["refollowed"], {"sources": 2, "url": "/api/jobs/j1/events", "lines": 0})
+        self.assertEqual(r["finished"], {"status": "succeeded", "events": ["job-finished"]})
+        self.assertEqual(r["lost"], {"status": "lost", "running": False, "events": ["job-finished"], "last": ["error", "error"]})
+
+    def test_a_stream_that_keeps_failing_is_given_up(self):
+        r = self.run_js("""
+  const job = { id: "j1", kind: "build", title: "Build demo", project: "demo", status: "running" };
+  routes["/api/jobs/j1"] = { status: 200, body: job };
+  con.follow(job);
+  for (let i = 0; i < 6 && con.job.status !== "lost"; i++) {
+    const es = sources[sources.length - 1];
+    es.readyState = 2;
+    es.onerror();
+    await settle();
+  }
+  const gaveUp = { sources: sources.length, status: con.job.status, running: !!con.running };
+  // a stream that opens counts as working again
+  con.follow({ ...job, id: "j2" });
+  routes["/api/jobs/j2"] = { status: 200, body: { ...job, id: "j2" } };
+  sources[sources.length - 1].onopen();
+  const es = sources[sources.length - 1];
+  es.readyState = 2;
+  es.onerror();
+  await settle();
+  return { gaveUp, again: con.job.status, events };
+""")
+        self.assertEqual(r["gaveUp"], {"sources": 4, "status": "lost", "running": False})
+        self.assertEqual((r["again"], r["events"]), ("running", ["job-finished"]))
+
+    def test_stream_lost_while_the_server_is_unreachable(self):
+        r = self.run_js("""
+  const job = { id: "j1", kind: "build", title: "Build demo", project: "demo", status: "running" };
+  con.follow(job);
+  net.down = true;
+  sources[0].readyState = 2;
+  sources[0].onerror();
+  await settle();
+  const waiting = { reconnecting: con.reconnecting, status: con.job.status, offline: conn.offline };
+  net.down = false;
+  routes["/api/jobs/j1"] = { status: 200, body: { ...job, status: "failed", error: "boom" } };
+  bus.addEventListener("server-back", () => con.resync());    // what the app shell does
+  await intervals[0]();
+  await settle();
+  return { waiting, sources: sources.length, reconnecting: con.reconnecting };
+""")
+        self.assertEqual(r["waiting"], {"reconnecting": True, "status": "running", "offline": True})
+        self.assertEqual((r["sources"], r["reconnecting"]), (2, False))
+
+    def test_expired_microsoft_session(self):
+        r = self.run_js("""
+  auth.signedIn = true;
+  auth.account = "admin@contoso.com";
+  routes["/api/auth/status"] = { status: 200, body: { configured: true, signed_in: false, account: "admin@contoso.com" } };
+  routes["/api/groups?q=mac"] = { status: 401, body: { detail: "not signed in to Microsoft", code: "not_signed_in" } };
+  const first = await failed(api.get("/api/groups?q=mac"));
+  await settle();
+  await failed(api.get("/api/groups?q=mac"));                 // already known: no second notice
+  await settle();
+  return { first, signedIn: auth.signedIn, toasts: toasts(), events,
+           statusCalls: requests.filter((q) => q[1] === "/api/auth/status").length };
+""")
+        self.assertEqual(r["first"][:2], [401, "not_signed_in"])
+        self.assertEqual((r["signedIn"], r["events"], r["statusCalls"]), (False, ["auth-changed"], 1))
+        self.assertEqual(r["toasts"], [["warn", "Your Microsoft session has expired: sign in again."]])
+
+    def test_sign_in_banner_says_why_and_how_long(self):
+        r = self.run_js("""
+  con.follow({ id: "j1", kind: "publish", title: "Publish demo", project: "demo", status: "running" });
+  const idle = [con.signinReason, con.signinLeft];
+  con.now = 1000;
+  sources[0].fire("browser_signin", { timeout: 300, redirect_uri: "http://localhost", ts: 990 });
+  const browser = [con.signinReason, con.signinLeft];
+  sources[0].fire("device_code", { user_code: "ABCD", verification_uri: "https://x", expires_in: 900, ts: 100 });
+  const late = [!!con.browserSignin, con.signinLeft];
+  routes["/api/auth/status"] = { status: 200, body: { configured: true, signed_in: true, account: "admin@contoso.com" } };
+  sources[0].fire("signin_end", { ts: 1001 });
+  await settle();
+  const topBar = [auth.signedIn, auth.account];        // the publish job signed in: the page knows at once
+  const over = [con.signinReason, con.signinLeft];
+  con.follow({ id: "j2", kind: "signin", title: "Sign in to Microsoft", status: "running" });
+  sources[1].fire("device_code", { user_code: "ABCD", verification_uri: "https://x", expires_in: 900, ts: 1000 });
+  return { idle, browser, late, over, topBar, own: [con.signinReason, con.signinLeft] };
+""")
+        self.assertEqual(r["idle"], ["", ""])
+        self.assertIn("“Publish demo” is waiting", r["browser"][0])
+        self.assertEqual(r["browser"][1], "4:50 left")
+        self.assertEqual(r["late"], [False, "time is up"])
+        self.assertEqual(r["over"], ["", ""])
+        self.assertEqual(r["topBar"], [True, "admin@contoso.com"])
+        self.assertEqual(r["own"], ["", "15:00 left"])
+
+
+@unittest.skipUnless(JSC.exists(), "JavaScriptCore (jsc) not available")
+class PayloadTreeTest(unittest.TestCase):
+    """The Payload tab's tree: the pure model (macos-recipe.js) and what the view does with it."""
+
+    def model(self, body: str):
+        return json.loads(jsc(RECIPE_JS.read_text() + f"""
+const names = (rows) => rows.map((r) => "  ".repeat(r.depth) + r.name + (r.type === "file" ? " +" + r.index : r.type === "installer" ? " *" : ""));
+print(JSON.stringify((() => {{ {body} }})()));
+"""))
+
+    def test_paths(self):
+        r = self.model("""
+  return [["/Library//Preferences/", "/Library/./x", "/", "relative/x", "", null, "/a/../b", "  /a b/c  "].map(macosNormPath),
+          ["/a/b", "/a", "/"].map(macosParentPath), [macosJoinPath("/", "x"), macosJoinPath("/a/", "x")]];
+""")
+        self.assertEqual(r[0], ["/Library/Preferences", "/Library/x", "/", None, None, None, None, "/a b/c"])
+        self.assertEqual(r[1:], [["/a", "/", "/"], ["/x", "/a/x"]])
+
+    def test_tree_puts_everything_in_its_folder(self):
+        r = self.model("""
+  const tree = macosPayloadTree(
+    [{ path: "/Applications/Firefox.app", bundle_id: "org.mozilla.firefox", version: "134.0" }],
+    [{ src: "files/policies.json", dest: "/Applications/Firefox.app/Contents/Resources/distribution/policies.json", mode: "0644" },
+     { src: "files/b.plist", dest: "/Library/Preferences/b.plist" },
+     { src: "files/A.plist", dest: "/Library/Preferences/A.plist" },
+     { src: "files/lost.txt", dest: "" }, { src: "/Users/x/rel.txt", dest: "etc/rel.txt" }],
+    ["/Library/LaunchDaemons", "/Applications"]);
+  const rows = macosPayloadRows(tree, {}, true);
+  const app = rows.find((x) => x.type === "installer");
+  return { names: names(rows), unplaced: tree.unplaced, app: [app.bundle_id, app.version, app.count, app.hasChildren],
+           counts: Object.fromEntries(rows.filter((x) => x.depth <= 1).map((x) => [x.path, x.count])),
+           keys: new Set(rows.map((x) => x.key)).size === rows.length };
+""")
+        self.assertEqual(r["names"], [
+            "/",
+            "  Applications",
+            "    Firefox.app *",
+            "      Contents",
+            "        Resources",
+            "          distribution",
+            "            policies.json +0",
+            "  Library",
+            "    LaunchDaemons",
+            "    Preferences",
+            "      A.plist +2",
+            "      b.plist +1"])
+        self.assertEqual(r["unplaced"], [{"index": 3, "name": "lost.txt"}, {"index": 4, "name": "rel.txt"}])
+        self.assertEqual(r["app"], ["org.mozilla.firefox", "134.0", 1, True])
+        self.assertEqual(r["counts"], {"/": 3, "/Applications": 1, "/Library": 2})
+        self.assertTrue(r["keys"])
+
+    def test_closed_folders_duplicates_and_folders_holding_files(self):
+        r = self.model("""
+  const files = [{ src: "files/Tools", dest: "/Library/Tools" }, { src: "files/extra.sh", dest: "/Library/Tools/extra.sh" },
+                 { src: "files/one.plist", dest: "/Library/Preferences/x.plist" }, { src: "files/two.plist", dest: "/Library/Preferences/x.plist" },
+                 { src: "files/Other.app", dest: "/Applications/App.app" }];
+  const tree = macosPayloadTree([{ path: "/Applications/App.app" }], files, []);
+  const open = macosPayloadRows(tree, {}, false);
+  const closed = macosPayloadRows(tree, { "/Library": true }, false);
+  const tools = open.find((x) => x.path === "/Library/Tools");
+  return { open: names(open), closed: names(closed), library: closed.find((x) => x.path === "/Library"),
+           tools: [tools.type, tools.index, tools.hasChildren, tools.count],
+           dup: open.filter((x) => x.duplicate).map((x) => x.key), replaces: open.filter((x) => x.replaces).map((x) => x.path) };
+""")
+        self.assertEqual(r["open"], ["Applications", "  App.app +4", "Library", "  Preferences", "    x.plist +2", "    x.plist +3",
+                                     "  Tools +0", "    extra.sh +1"])
+        self.assertEqual(r["closed"], ["Applications", "  App.app +4", "Library"])
+        self.assertEqual((r["library"]["open"], r["library"]["hasChildren"], r["library"]["count"]), (False, True, 4))
+        self.assertEqual(r["tools"], ["file", 0, True, 2])
+        self.assertEqual((r["dup"], r["replaces"]), (["f2", "f3"], ["/Applications/App.app"]))
+
+    DETAIL = {"name": "demo", "app_id": None, "source": {"kind": "dmg", "exists": True},
+              "installer": {"known": True, "kind": "app", "inner": "Rectangle.app",
+                            "items": [{"path": "/Applications/Rectangle.app", "bundle_id": "com.knollsoft.Rectangle", "version": "0.80"}]},
+              "files": [{"rel": "files/Tools", "path": "/p/files/Tools", "dest": "/Library/Tools", "mode": None, "is_dir": True, "exists": True}],
+              "recipe": {"name": "Demo", "source": "Rectangle.dmg", "identifier": "com.x.demo",
+                         "files": [{"src": "files/Tools", "dest": "/Library/Tools"}], "intune": {"displayName": "Demo"}}}
+
+    def view(self, body: str):
+        out = jsc(SHELL_STUBS + "var clearTimeout = () => {};\nconst prompts = [];\nlet promptAnswer = null;\n"
+                  "const prompt = (m) => { prompts.push(m); return promptAnswer; };\n"
+                  + "".join((STATIC / f).read_text() for f in ("app.js", "platform/macos-recipe.js", "platform/macos.js"))
+                  + f"""
+server = {json.dumps(self.DETAIL)};
+listeners["alpine:init"]();
+const posts = [];
+api.post = async (url, body) => {{ posts.push(url); return {{ id: "job1", kind: "inspect", project: "demo", status: "queued" }}; }};
+stores.console.follow = () => {{}};
+const view = macosView();
+view.selected = "demo";
+view.detail = JSON.parse(JSON.stringify(server));
+view.editing = true;
+view.draft = macosDraftFromRecipe(view.detail.recipe);
+const names = () => view.payloadRows.map((r) => "  ".repeat(r.depth) + r.name + (r.type === "file" ? " +" + r.index : r.type === "installer" ? " *" : ""));
+const drop = (files, items) => ({{ dataTransfer: {{ files: files || [], items: items || [] }} }});
+const row = (path) => view.payloadRows.find((r) => r.path === path);
+(async () => {{
+{body}
+}})().then((r) => print(JSON.stringify(r)), (e) => print(JSON.stringify({{ threw: String(e) + (e.stack || "") }})));
+""")
+        r = json.loads(out)
+        self.assertNotIn("threw", r if isinstance(r, dict) else {}, r)
+        return r
+
+    def test_view_shows_installer_app_and_follows_the_install_folder(self):
+        r = self.view("""
+  const start = names();
+  const target = view.payloadTarget;
+  view.draft.app_install_dir = "/Applications/Utilities/";
+  const moved = view.installerItems.map((i) => i.path);
+  view.draft.source = "Other.dmg";                 // not saved yet: nobody knows what is in it
+  const other = { known: view.installerKnown, items: view.installerItems.length };
+  view.editing = false;
+  const readOnly = view.payloadView.map((x) => [x.depth, x.name, x.type]);
+  return { start, target, moved, other, readOnly, icons: [view.payloadIcon({ type: "file", hasChildren: false }, true),
+           view.payloadIcon({ type: "file" }, false), view.payloadIcon({ type: "installer" }, false)] };
+""")
+        self.assertEqual(r["start"], ["/", "  Applications", "    Rectangle.app *", "  Library", "    Application Support",
+                                      "    LaunchAgents", "    LaunchDaemons", "    Preferences", "    Tools +0"])
+        self.assertEqual(r["target"], "/Library/Preferences")
+        self.assertEqual(r["moved"], ["/Applications/Utilities/Rectangle.app"])
+        self.assertEqual(r["other"], {"known": False, "items": 0})
+        self.assertEqual(r["readOnly"], [[0, "Applications", "folder"], [1, "Rectangle.app", "installer"],
+                                         [0, "Library", "folder"], [1, "Tools", "file"]])
+        self.assertEqual(r["icons"], ["📁", "📄", "📦"])
+
+    def test_adding_moving_and_removing_files(self):
+        r = self.view("""
+  view.payloadToggle(row("/Library"));
+  const collapsed = names().length;
+  view.payloadSelect(row("/Applications/Rectangle.app"));
+  const kind = view.payloadSel.kind;
+  view.addPayloadItem("files/policies.json", "policies.json", null, "0644");     // into the selected bundle
+  const inApp = view.draft.files[1].dest;
+  const selected = [view.payloadSel, view.payloadFile.src, view.payloadTarget];
+  view.payloadFile.mode = "0755";                                                // the side panel edits the recipe entry itself
+
+  view.addPayloadItem("files/a.plist", "a.plist", "/Library/Preferences", "0644");   // the target folder opens again
+  const reopened = names().includes("    Preferences");
+
+  // drag the plist onto another folder, onto a plain file (= that file's folder), and onto itself
+  view.payloadDragStart({}, row("/Library/Preferences/a.plist"));
+  view.payloadDrop(drop(), row("/Library/LaunchDaemons"));
+  const moved = view.draft.files[2].dest;
+  view.payloadDragStart({}, view.payloadRows.find((x) => x.index === 2));
+  view.payloadDrop(drop(), row("/Applications/Rectangle.app/policies.json"));
+  const besideFile = view.draft.files[2].dest;
+  view.movePayload(0, "/Library/Tools");                                         // a folder into itself: ignored
+  view.movePayload(0, "/Library");                                               // where it already is: ignored
+  const tools = view.draft.files[0].dest;
+
+  view.payloadSel = { kind: "file", index: 2 };
+  view.removePayload(2);
+  return { collapsed, kind, inApp, selected, mode: view.draft.files[1].mode, reopened, moved, besideFile, tools,
+           left: view.draft.files.map((f) => f.dest), after: view.payloadSel, drag: view.payloadDrag,
+           recipe: macosRecipeFromDraft(view.draft, view.detail.recipe).files };
+""")
+        self.assertEqual((r["collapsed"], r["kind"]), (4, "installer"))
+        self.assertEqual(r["inApp"], "/Applications/Rectangle.app/policies.json")
+        self.assertEqual(r["selected"], [{"kind": "file", "index": 1}, "files/policies.json", "/Applications/Rectangle.app"])
+        self.assertEqual((r["mode"], r["reopened"]), ("0755", True))
+        self.assertEqual((r["moved"], r["besideFile"], r["tools"]),
+                         ("/Library/LaunchDaemons/a.plist", "/Applications/Rectangle.app/a.plist", "/Library/Tools"))
+        self.assertEqual(r["left"], ["/Library/Tools", "/Applications/Rectangle.app/policies.json"])
+        self.assertEqual((r["after"], r["drag"]), ({"kind": "folder", "path": "/Applications/Rectangle.app"}, None))
+        self.assertEqual(r["recipe"], [{"src": "files/Tools", "dest": "/Library/Tools"},
+                                       {"src": "files/policies.json", "dest": "/Applications/Rectangle.app/policies.json", "mode": "0755"}])
+
+    def test_drops_folders_and_new_folders(self):
+        r = self.view("""
+  const uploaded = [];
+  view.uploadOne = async (kind, file) => { uploaded.push(file.name); return { rel: "files/" + file.name }; };
+  const file = (name) => ({ name });
+  const item = (name, dir) => ({ kind: "file", webkitGetAsEntry: () => ({ isDirectory: dir }), getAsFile: () => file(name) });
+  // from the Finder onto a folder row: uploaded and placed there; a dropped folder is refused
+  await view.payloadDrop(drop([file("a.plist"), file("Stuff")], [item("a.plist", false), item("Stuff", true)]), row("/Library/LaunchAgents"));
+  // onto the tab, outside the tree: into the selected folder
+  view.payloadSel = { kind: "folder", path: "/Library/Preferences" };
+  view.onDrop(drop([file("b.plist")]));
+  await null; await null; await null;
+
+  promptAnswer = "/opt/tool/";
+  view.payloadSel = { kind: "folder", path: "/" };
+  view.payloadNewFolder();
+  const made = { sel: view.payloadSel, shown: !!row("/opt/tool"), removable: view.payloadFolderRemovable(view.payloadFolderRow),
+                 known: view.payloadFolderRemovable(row("/Library/Preferences")) };
+  promptAnswer = "../etc";
+  view.payloadNewFolder();
+  promptAnswer = null;
+  view.payloadNewFolder();                          // cancelled
+  view.payloadRemoveFolder(row("/opt/tool"));
+
+  stores.picker.open = async () => "/Users/a/Fonts";
+  view.payloadSel = { kind: "folder", path: "/Library" };
+  await view.choosePayloadFolder();
+  const folder = view.draft.files[view.draft.files.length - 1];
+  await view.inspectInstaller();
+  return { uploaded, dests: view.draft.files.slice(1, 3).map((f) => [f.dest, f.mode]), made, gone: !row("/opt/tool"),
+           folders: view.payloadFolders, toasts: stores.toast.items.map((t) => t.kind), folder,
+           isDir: view.payloadIsDir(view.payloadRows.find((x) => x.name === "Fonts")),
+           savedDir: view.payloadIsDir(row("/Library/Tools")), posts };
+""")
+        self.assertEqual(r["uploaded"], ["a.plist", "b.plist"])
+        self.assertEqual(r["dests"], [["/Library/LaunchAgents/a.plist", "0644"], ["/Library/Preferences/b.plist", "0644"]])
+        self.assertEqual(r["made"], {"sel": {"kind": "folder", "path": "/opt/tool"}, "shown": True, "removable": True, "known": False})
+        self.assertEqual((r["gone"], r["folders"], r["toasts"]), (True, [], ["warn", "err"]))
+        self.assertEqual(r["folder"], {"src": "/Users/a/Fonts", "dest": "/Library/Fonts", "mode": ""})
+        self.assertEqual((r["isDir"], r["savedDir"]), (True, True))
+        self.assertEqual(r["posts"], ["/api/macos/projects/demo/inspect"])
 
 
 if __name__ == "__main__":

@@ -110,6 +110,100 @@ function macosRecipeFromDraft(draft, original) {
   return out;
 }
 
+// -- payload tree ------------------------------------------------------------------------
+// The Payload tab shows the target Mac's filesystem: what the installer puts there (context)
+// and the files the recipe adds, each in its folder. The recipe stays a flat list of
+// {src, dest, mode}; the tree is only a view of it, rebuilt from the list every time.
+
+// Folders worth offering as a place to drop files even while they are empty.
+const MACOS_PAYLOAD_FOLDERS = ["/Applications", "/Library/Application Support", "/Library/LaunchAgents",
+  "/Library/LaunchDaemons", "/Library/Preferences"];
+
+// "/Library//Preferences/" -> "/Library/Preferences"; null for anything that is not an absolute path.
+function macosNormPath(p) {
+  const s = String(p ?? "").trim();
+  if (!s.startsWith("/")) return null;
+  const parts = s.split("/").filter((x) => x && x !== ".");
+  if (parts.includes("..")) return null;
+  return "/" + parts.join("/");
+}
+
+function macosParentPath(path) {
+  const cut = path.lastIndexOf("/");
+  return cut <= 0 ? "/" : path.slice(0, cut);
+}
+
+function macosJoinPath(folder, name) {
+  return `${folder === "/" ? "" : folder.replace(/\/+$/, "")}/${name}`;
+}
+
+// installer: [{path, bundle_id, version}]   bundles the installer itself installs
+// files:     [{src, dest, mode}]            the recipe's added files; a node's `index` is its position here
+// folders:   [path]                         folders to show although nothing is in them yet
+// Returns {root, unplaced}. Nodes: {name, path, type: "folder" | "installer" | "file", children, count}
+// plus `index`/`duplicate` for files and `bundle_id`/`version` for installer bundles. `count` is the
+// number of added files at or below the node. `unplaced` lists files without a usable destination.
+function macosPayloadTree(installer, files, folders) {
+  const root = { name: "/", path: "/", type: "folder", children: [], count: 0 };
+  const byPath = { "/": root };
+  const ensure = (path) => {
+    if (byPath[path]) return byPath[path];
+    const parent = ensure(macosParentPath(path));
+    const node = { name: path.slice(path.lastIndexOf("/") + 1), path, type: "folder", children: [], count: 0 };
+    parent.children.push(node);
+    byPath[path] = node;
+    return node;
+  };
+  for (const f of folders || []) {
+    const path = macosNormPath(f);
+    if (path) ensure(path);
+  }
+  for (const item of installer || []) {
+    const path = macosNormPath(item.path);
+    if (path && path !== "/") Object.assign(ensure(path), { type: "installer", bundle_id: item.bundle_id, version: item.version });
+  }
+  const unplaced = [];
+  (files || []).forEach((f, index) => {
+    const path = macosNormPath(f.dest);
+    if (!path || path === "/") {
+      unplaced.push({ index, name: String(f.src || "").split("/").pop() || "(no source)" });
+      return;
+    }
+    const taken = byPath[path];
+    if (taken && taken.type === "file") {       // two entries for one destination: show both, flag both
+      taken.duplicate = true;
+      ensure(macosParentPath(path)).children.push({ name: taken.name, path, type: "file", index, duplicate: true, children: [], count: 0 });
+      return;
+    }
+    // An added folder can hold further added files, and may sit where the installer puts a bundle.
+    Object.assign(ensure(path), { type: "file", index, replaces: taken ? taken.type === "installer" : false });
+  });
+  const finish = (node) => {
+    node.children.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || (a.index ?? 0) - (b.index ?? 0));
+    node.count = (node.type === "file" ? 1 : 0) + node.children.reduce((n, c) => n + finish(c), 0);
+    return node.count;
+  };
+  finish(root);
+  return { root, unplaced };
+}
+
+// The tree as the list of rows to draw: children of a closed node are left out.
+// closed: {path: true}. withRoot: include the "/" row itself.
+function macosPayloadRows(tree, closed, withRoot) {
+  const rows = [];
+  const walk = (node, depth) => {
+    const open = !(closed || {})[node.path];
+    rows.push({ key: node.type === "file" ? `f${node.index}` : `d${node.path}`, name: node.name, path: node.path,
+                type: node.type, index: node.index ?? null, depth, open, hasChildren: node.children.length > 0,
+                count: node.count, duplicate: !!node.duplicate, replaces: !!node.replaces,
+                bundle_id: node.bundle_id || null, version: node.version || null });
+    if (open) for (const child of node.children) walk(child, depth + 1);
+  };
+  if (withRoot) walk(tree.root, 0);
+  else for (const child of tree.root.children) walk(child, 0);
+  return rows;
+}
+
 const MACOS_SCRIPT_SLOTS = [
   { key: "preinstall", label: "pkg preinstall", runner: "macOS Installer", file: "scripts/preinstall.sh", where: "scripts" },
   { key: "postinstall", label: "pkg postinstall", runner: "macOS Installer", file: "scripts/postinstall.sh", where: "scripts" },

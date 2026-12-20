@@ -50,9 +50,19 @@
   Restart it (Ctrl+C in its terminal, then <code>uv run macpackager ui</code>) and open the new link.
 </div>
 
+<div class="outdated-banner" x-data x-show="$store.conn.offline">
+  <strong>No connection to the macpackager server.</strong>
+  Check that <code>macpackager ui</code> is still running in its terminal. Trying again every few seconds…
+</div>
+<div class="outdated-banner" x-data x-show="$store.conn.locked">
+  <strong>The macpackager server was restarted.</strong>
+  This page belongs to the earlier run: open the new link printed in the terminal. Unsaved edits on this page are lost.
+</div>
+
 <!-- interactive sign-in: shown for whichever job needs it (sign-in, or a publish whose token expired) -->
 <div class="signin-banner" x-data x-show="$store.console.deviceCode" x-transition>
   <div>
+    <div class="signin-reason" x-show="$store.console.signinReason" x-text="$store.console.signinReason"></div>
     <strong>Microsoft sign-in:</strong> open
     <a :href="$store.console.deviceCode?.verification_uri" target="_blank" rel="noopener" x-text="$store.console.deviceCode?.verification_uri"></a>
     and enter
@@ -60,17 +70,20 @@
     <button class="small" @click="$store.console.copyCode()">Copy code</button>
   </div>
   <div class="signin-actions">
+    <span class="muted small" x-text="$store.console.signinLeft"></span>
     <button class="small" x-show="$store.console.job?.kind === 'signin'" @click="$store.auth.signIn('browser')">Use the browser instead</button>
     <button class="small" @click="$store.auth.cancelSignIn()">Cancel</button>
   </div>
 </div>
 <div class="signin-banner" x-data x-show="$store.console.browserSignin" x-transition>
   <div>
+    <div class="signin-reason" x-show="$store.console.signinReason" x-text="$store.console.signinReason"></div>
     <strong>Microsoft sign-in:</strong> finish signing in in the browser tab that just opened.
     <span class="muted small">If it shows error AADSTS50011, the app registration is missing the redirect URI
       <code x-text="$store.console.browserSignin?.redirect_uri"></code>: use a code instead.</span>
   </div>
   <div class="signin-actions">
+    <span class="muted small" x-text="$store.console.signinLeft"></span>
     <button class="small" x-show="$store.console.job?.kind === 'signin'" @click="$store.auth.signIn('device_code')">Use a code instead</button>
     <button class="small" @click="$store.auth.cancelSignIn()">Cancel</button>
   </div>
@@ -236,7 +249,8 @@
               </div>
               <div class="actions" x-show="!editing">
                 <button :disabled="!canEdit" @click="startEdit()" :title="detail.error ? 'Fix the recipe here' : ''">Edit</button>
-                <button :disabled="busy || !!detail.error" @click="build()">Build</button>
+                <button :disabled="busy || !!detail.error || detail.source?.exists === false" @click="build()"
+                        :title="detail.source?.exists === false ? 'The installer file is missing' : ''">Build</button>
                 <button class="primary" :disabled="busy || !!detail.error || !$store.auth.configured" @click="publish()">Publish</button>
               </div>
               <div class="actions" x-show="editing">
@@ -307,29 +321,95 @@
                 </section>
 
                 <!-- 2 Payload -->
-                <section class="card form" x-show="tab === 'payload'"
-                         :class="{ dropping: dropActive }"
-                         @dragover.prevent="dropActive = true" @dragleave.self="dropActive = false" @drop.prevent.stop="onDrop($event)">
-                  <p class="muted small">Files added to the package, like dragging them into Composer. Drop files here to add them.</p>
-                  <table class="table edit-table" x-show="draft.files.length">
-                    <thead><tr><th>Source</th><th>Destination on the Mac</th><th>Mode</th><th></th></tr></thead>
-                    <tbody>
-                      <template x-for="(f, i) in draft.files" :key="i">
-                        <tr>
-                          <td><input type="text" class="mono small" x-model="f.src"></td>
-                          <td><input type="text" class="mono small" x-model="f.dest" :class="{ invalid: f.dest && !f.dest.startsWith('/') }"></td>
-                          <td><input type="text" class="mono small mode" x-model="f.mode" placeholder="keep" :class="{ invalid: !modeValid(f.mode) }"></td>
-                          <td><button type="button" class="small" @click="draft.files.splice(i, 1)" title="Remove from the package">✕</button></td>
-                        </tr>
+                <section class="card form payload" x-show="tab === 'payload'" :class="{ dropping: dropActive }"
+                         @dragover.prevent="dropActive = payloadDrag === null; payloadOver = null" @dragleave.self="dropActive = false"
+                         @drop.prevent.stop="onDrop($event)">
+                  <p class="muted small">What the package puts on the Mac: the installer's own content and the files you add,
+                    like in Composer. Drop files onto a folder, or drag an added file to another folder.</p>
+                  <p class="note small" x-show="!installerKnown">
+                    <span x-show="!installerSwapped">
+                      What the installer itself installs has not been looked up yet.
+                      <button type="button" class="small" :disabled="busy || detail.source?.exists === false" @click="inspectInstaller()">Inspect the installer</button></span>
+                    <span x-show="installerSwapped">
+                      Another installer was chosen: what it installs is shown after you have saved.</span>
+                  </p>
+                  <div class="payload-split">
+                    <div class="tree" role="tree" aria-label="Target filesystem">
+                      <template x-for="row in payloadRows" :key="row.key">
+                        <div class="tree-row" role="treeitem" :draggable="row.type === 'file'"
+                             :class="{ selected: payloadSelected(row), over: payloadOver === row.key, dim: row.type === 'folder' && row.count === 0 }"
+                             :style="`padding-left: ${8 + row.depth * 18}px`"
+                             @click="payloadSelect(row)" @dragstart="payloadDragStart($event, row)"
+                             @dragend="payloadDrag = null; payloadOver = null"
+                             @dragover.prevent.stop="payloadOver = row.key; dropActive = false"
+                             @drop.prevent.stop="payloadDrop($event, row)">
+                          <button type="button" class="twist" :class="{ hidden: !row.hasChildren }" @click.stop="payloadToggle(row)"
+                                  x-text="row.open ? '▾' : '▸'" :aria-label="row.open ? 'Collapse' : 'Expand'"></button>
+                          <span class="tree-icon" x-text="payloadIcon(row, row.type === 'file' && payloadIsDir(row))"></span>
+                          <span class="tree-name" x-text="row.name"></span>
+                          <span class="pill" x-show="row.type === 'installer'">from the installer</span>
+                          <span class="pill ok" x-show="row.type === 'file'">added</span>
+                          <span class="pill warn" x-show="row.replaces">replaces the installer's</span>
+                          <span class="pill err" x-show="row.duplicate">same destination twice</span>
+                        </div>
                       </template>
-                    </tbody>
-                  </table>
-                  <div class="row add-row">
-                    <label class="inline">New files go to <input type="text" class="mono small" x-model="payloadFolder"></label>
-                    <button type="button" @click="uploadPayload()">Upload files…</button>
-                    <button type="button" @click="choosePayload()" title="Reference a file on this Mac instead of copying it into the project">From this Mac…</button>
+                      <template x-for="u in payloadTree.unplaced" :key="u.index">
+                        <div class="tree-row unplaced" :class="{ selected: payloadSel.kind === 'file' && payloadSel.index === u.index }"
+                             @click="payloadSel = { kind: 'file', index: u.index }">
+                          <span class="twist hidden"></span><span class="tree-icon">📄</span>
+                          <span class="tree-name" x-text="u.name"></span>
+                          <span class="pill err">no destination</span>
+                        </div>
+                      </template>
+                    </div>
+
+                    <div class="tree-side">
+                      <template x-if="payloadFile">
+                        <div class="form">
+                          <h4>Added to the package</h4>
+                          <label class="field"><span>Destination on the Mac</span>
+                            <input type="text" class="mono small" x-model="payloadFile.dest"
+                                   :class="{ invalid: !String(payloadFile.dest).startsWith('/') }">
+                            <small>The full path, including the file name.</small></label>
+                          <label class="field"><span>Source</span>
+                            <input type="text" class="mono small" x-model="payloadFile.src">
+                            <small x-text="String(payloadFile.src).startsWith('/') ? 'A path on this Mac: referenced, not copied into the project.' : 'In the project folder.'"></small></label>
+                          <div class="field"><span>Mode</span>
+                            <div class="row">
+                              <input type="text" class="mono small mode" x-model="payloadFile.mode" placeholder="keep" aria-label="Mode"
+                                     :class="{ invalid: !modeValid(payloadFile.mode) }">
+                              <button type="button" class="small" @click="payloadFile.mode = '0644'">0644</button>
+                              <button type="button" class="small" @click="payloadFile.mode = '0755'">0755</button>
+                              <button type="button" class="small" @click="payloadFile.mode = ''">keep</button>
+                            </div>
+                            <small>Owner is root:wheel. Empty keeps the mode the file has now; for a folder, a mode is applied to every file in it.</small></div>
+                          <div class="row"><button type="button" @click="removePayload(payloadSel.index)">Remove from the package</button></div>
+                        </div>
+                      </template>
+                      <template x-if="!payloadFile && payloadFolderRow">
+                        <div class="form">
+                          <h4 x-text="payloadFolderRow.type === 'installer' ? 'From the installer' : 'Folder'"></h4>
+                          <div class="mono small wrap" x-text="payloadTarget"></div>
+                          <div class="small muted" x-show="payloadFolderRow.type === 'installer'">
+                            <span class="mono" x-text="payloadFolderRow.bundle_id"></span> <span x-text="payloadFolderRow.version"></span>.
+                            Files added here end up inside it.</div>
+                          <div class="field"><span>Add here</span>
+                            <div class="row">
+                              <button type="button" @click="uploadPayload()">Upload files…</button>
+                              <button type="button" @click="choosePayload()" title="Reference a file on this Mac instead of copying it into the project">File from this Mac…</button>
+                              <button type="button" @click="choosePayloadFolder()" title="Reference a folder on this Mac; everything in it is added">Folder from this Mac…</button>
+                            </div>
+                            <small>Uploads are copied into the project's <code>files/</code> folder. &ldquo;From this Mac&rdquo; keeps the path.</small></div>
+                          <div class="row">
+                            <button type="button" class="small" @click="payloadNewFolder()">New folder…</button>
+                            <button type="button" class="small" x-show="payloadFolderRemovable(payloadFolderRow)" @click="payloadRemoveFolder(payloadFolderRow)">Remove this folder</button>
+                          </div>
+                          <small class="muted">Folders only exist in the package as far as files are in them.</small>
+                        </div>
+                      </template>
+                    </div>
                   </div>
-                  <p class="note small" x-show="detail.source?.kind === 'pkg' && draft.files.length">
+                  <p class="note small" x-show="detail.source?.kind === 'pkg' && (draft?.files.length || 0) > 0">
                     Adding files to a vendor pkg re-wraps it: the vendor signature is lost (allowed for macOS PKG apps).</p>
                 </section>
 
@@ -438,6 +518,8 @@
                             <div class="mono small muted" x-show="groupNames[a.group]" x-text="a.group"></div>
                             <div class="small err-text" x-show="a.intent === 'available' && a.group === 'allDevices'">
                               Available apps can only be offered to users: use All users or a user group.</div>
+                            <div class="small" x-show="groupRow !== i && checkMessage(i)" :class="checkClass(i)" x-text="checkMessage(i)"></div>
+                            <div class="small muted" x-show="groupRow !== i && checkSummary(i)" x-text="checkSummary(i)"></div>
                           </td>
                           <td><input type="checkbox" x-model="a.exclude" :disabled="a.group === 'allDevices' || a.group === 'allUsers'"></td>
                           <td><button type="button" class="small" @click="draft.intune.assignments.splice(i, 1)">✕</button></td>
@@ -446,6 +528,8 @@
                     </tbody>
                   </table>
                   <button type="button" @click="addAssignment()">+ Add assignment</button>
+                  <p class="muted small" x-show="groupCheck.error && groupCheck.sig === assignSig">
+                    The groups could not be checked: <span x-text="groupCheck.error"></span></p>
                 </section>
 
                 <!-- 6 Signing -->
@@ -478,7 +562,8 @@
                   <dl>
                     <dt>Installer</dt>
                     <dd><span class="mono" x-text="detail.source.name"></span>
-                      <span class="pill err" x-show="!detail.source.exists">missing</span></dd>
+                      <span class="pill err" x-show="!detail.source.exists">missing</span>
+                      <button class="small" x-show="!detail.source.exists" @click="startEdit()">Choose it again…</button></dd>
                     <dt>Type</dt>
                     <dd x-text="{dmg: 'Disk image (.dmg)', pkg: 'Installer package (.pkg)', app: 'Application (.app)'}[detail.source.kind] || '—'"></dd>
                     <dt x-show="detail.source.size">Size</dt>
@@ -496,19 +581,19 @@
                 <h3><span class="step">2</span> Payload</h3>
                 <p class="note" x-show="passthrough">Vendor pkg with no additions: it is uploaded unchanged and keeps the vendor signature.</p>
                 <p class="muted" x-show="!detail.files?.length && !passthrough">No extra files.</p>
-                <table class="table" x-show="detail.files?.length">
-                  <thead><tr><th>Destination on the Mac</th><th>Mode</th></tr></thead>
-                  <tbody>
-                    <template x-for="f in detail.files" :key="f.dest">
-                      <tr>
-                        <td><div class="mono small wrap" x-text="f.dest"></div>
-                          <div class="muted small">from <span x-text="f.rel || f.path"></span>
-                            <span class="pill err" x-show="!f.exists">missing</span></div></td>
-                        <td class="mono small" x-text="f.mode || 'keep'"></td>
-                      </tr>
-                    </template>
-                  </tbody>
-                </table>
+                <div class="tree readonly" x-show="payloadView.length > 0">
+                  <template x-for="row in payloadView" :key="row.key">
+                    <div class="tree-row" :style="`padding-left: ${row.depth * 16}px`"
+                         :title="row.type === 'file' ? row.path + ' — from ' + (detail.files[row.index]?.rel || detail.files[row.index]?.path) : row.path">
+                      <span class="tree-icon" x-text="payloadIcon(row, row.type === 'file' && detail.files[row.index]?.is_dir === true)"></span>
+                      <span class="tree-name" x-text="row.name"></span>
+                      <span class="pill" x-show="row.type === 'installer'">from the installer</span>
+                      <span class="mono small muted" x-show="row.type === 'file'" x-text="detail.files[row.index]?.mode || ''"></span>
+                      <span class="pill err" x-show="row.type === 'file' && detail.files[row.index]?.exists === false">missing</span>
+                      <span class="pill err" x-show="row.duplicate">same destination twice</span>
+                    </div>
+                  </template>
+                </div>
               </div>
 
               <!-- ③ Scripts -->
@@ -573,7 +658,9 @@
                       <tr>
                         <td x-text="a.intent"></td>
                         <td><span x-text="groupLabel(a.group || a.target)"></span>
-                          <div class="mono small muted" x-show="groupNames[a.group]" x-text="a.group"></div></td>
+                          <div class="mono small muted" x-show="groupNames[a.group]" x-text="a.group"></div>
+                          <div class="small" x-show="checkMessage(i)" :class="checkClass(i)" x-text="checkMessage(i)"></div>
+                          <div class="small muted" x-show="checkSummary(i)" x-text="checkSummary(i)"></div></td>
                         <td><span class="pill" x-show="a.exclude">exclude</span></td>
                       </tr>
                     </template>
@@ -632,6 +719,9 @@
             <template x-if="review && !review.valid">
               <div class="card error-card"><strong>The recipe would be invalid:</strong> <span x-text="review.error"></span></div>
             </template>
+            <template x-for="w in (review?.warnings || [])" :key="w">
+              <p class="note warn-note small" x-text="w"></p>
+            </template>
             <p class="muted" x-show="review && !review.changed">No changes.</p>
             <template x-for="d in (review?.diffs || []).filter((x) => x.changed)" :key="d.file">
               <div class="diff">
@@ -665,7 +755,8 @@
       <template x-if="$store.console.job">
         <span class="console-job">
           <span x-text="$store.console.job.title"></span>
-          <span class="pill" :class="{succeeded: 'ok', failed: 'err'}[$store.console.job.status] || ''" x-text="$store.console.job.status"></span>
+          <span class="pill" :class="{succeeded: 'ok', failed: 'err', lost: 'err'}[$store.console.job.status] || ''" x-text="$store.console.job.status"></span>
+          <span class="pill warn" x-show="$store.console.reconnecting" title="The live log was interrupted; it continues where it stopped">reconnecting…</span>
         </span>
       </template>
     </div>

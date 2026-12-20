@@ -4,15 +4,15 @@ Both front ends call these with a Reporter; neither contains packaging logic.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 from .builder import BuildResult, build
 from .config import load_config, resolve_signing_identity
-from .events import ProgressLike, as_reporter
+from .events import ProgressLike, Reporter, as_reporter
 from .project import Project
-from .state import load_state, package_fingerprint, package_fingerprint_cached, save_state
+from .state import load_state, package_fingerprint, package_fingerprint_cached, save_contents, save_state
 from .util import PackagingError
 
 
@@ -25,6 +25,7 @@ class PublishResult:
     version: Optional[str] = None
     pkg: Optional[str] = None
     app_id_saved: bool = False         # appId was written back into recipe.yaml
+    warnings: List[str] = field(default_factory=list)   # assignment check, missing installer
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -35,9 +36,23 @@ def signing_identity(project: Project, sign: Optional[bool] = None) -> Optional[
     return resolve_signing_identity(load_config(), project.signing_enabled, project.signing_identity, sign)
 
 
+def missing_installer(project: Project) -> str:
+    return (f"installer not found: {project.source}\nChoose it again (Edit, then Source, in the web UI; "
+            "'source:' in recipe.yaml).")
+
+
+def uploaded_before(project: Project) -> bool:
+    """The recipe's Intune app has a package upload on record (in the project's state file)."""
+    state = load_state(project)
+    return bool(project.intune and project.intune.app_id and state.get("app_id") == project.intune.app_id
+                and state.get("content_version"))
+
+
 def build_project(project: Project, progress: ProgressLike = None, sign: Optional[bool] = None,
                   out_dir: Optional[Path] = None, keep_workdir: bool = False) -> BuildResult:
     reporter = as_reporter(progress)
+    if not project.source.exists():
+        raise PackagingError(missing_installer(project))
     reporter.stage("build", "start")
     try:
         result = build(project, out_dir or project.base_dir / "dist", keep_workdir=keep_workdir,
@@ -46,6 +61,11 @@ def build_project(project: Project, progress: ProgressLike = None, sign: Optiona
         reporter.stage("build", "failed")
         raise
     reporter.stage("build", "done", result.pkg_path.name)
+    if result.contents:
+        try:
+            save_contents(project, result.contents)     # for the payload tree; never worth failing a build
+        except OSError:
+            pass
     return result
 
 
@@ -64,13 +84,33 @@ def needs_upload(project: Project, sign: Optional[bool] = None, cached: bool = F
     return state.get("fingerprint") != fingerprint(project, signing_identity(project, sign))
 
 
+def check_assignments(project: Project, graph, reporter: Reporter) -> List[str]:
+    """Look the assignment groups up before anything is built, created or uploaded.
+
+    Raises for what would make the publish fail at its last step (a group that doesn't
+    exist, an ambiguous name); returns the warnings, which are reported as well.
+    """
+    from .intune.groups import check_assignments as check, problems
+
+    errors, warnings = problems(check(graph, project.intune.assignments))
+    for message in warnings:
+        reporter.warn(message)
+    if errors:
+        raise PackagingError("the assignments can't be applied (nothing was changed in Intune):\n"
+                             + "\n".join(f"- {e}" for e in errors))
+    return warnings
+
+
 def publish_project(project: Project, graph, progress: ProgressLike = None, sign: Optional[bool] = None,
                     force_upload: bool = False, out_dir: Optional[Path] = None, keep_workdir: bool = False,
                     on_build: Optional[Callable[[BuildResult], None]] = None) -> PublishResult:
     """Build (if needed), upload and assign. Writes state and, on first publish, appId to the recipe.
 
+    - First the assignment groups are checked (see check_assignments).
     - Package inputs unchanged since the last upload to this app: metadata and
       assignments only (no build, no new content version), unless force_upload.
+    - Installer file gone, but the app has an upload on record: the same, with a warning.
+      Changing a description or an assignment must not need the installer again.
     - Otherwise: build, upload a new content version, then metadata + assignments.
     """
     from .intune.macos import publish, update_metadata
@@ -80,19 +120,29 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
     if not project.intune:
         raise PackagingError("recipe has no 'intune' section")
     identity = signing_identity(project, sign)
-    fingerprint = package_fingerprint(project, identity)
+    have_installer = project.source.exists()
+    if not have_installer and (force_upload or not uploaded_before(project)):
+        raise PackagingError(missing_installer(project))
+    fingerprint = package_fingerprint(project, identity) if have_installer else None
     graph.token_provider()  # sign in before the (possibly long) build
+    warnings = check_assignments(project, graph, reporter)
 
-    if not force_upload and not needs_upload(project, sign):
+    if not have_installer or (not force_upload and not needs_upload(project, sign)):
         state = load_state(project)
-        reporter.log(f"package unchanged since last upload (version {state.get('version')}): "
-                     "updating metadata and assignments only")
+        if have_installer:
+            reporter.log(f"package unchanged since last upload (version {state.get('version')}): "
+                         "updating metadata and assignments only")
+        else:
+            warnings.append(f"installer not found ({project.source}): the package can't be rebuilt, so only "
+                            f"metadata and assignments are updated (version {state.get('version')} stays in Intune)")
+            reporter.warn(warnings[-1])
         reporter.stage("publish", "start")
         update_metadata(graph, project.intune, reporter)
         save_state(project, metadata_updated=True)
         reporter.stage("publish", "done")
         return PublishResult(project.intune.app_id, created=False, uploaded=False,
-                             content_version=state.get("content_version"), version=state.get("version"))
+                             content_version=state.get("content_version"), version=state.get("version"),
+                             warnings=warnings)
 
     result = build_project(project, reporter, sign, out_dir, keep_workdir)
     if on_build:
@@ -132,4 +182,5 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
         project.intune.app_id = app_id
     reporter.stage("publish", "done")
     return PublishResult(app_id, created=created, uploaded=True, content_version=cv_id,
-                         version=result.version, pkg=result.pkg_path.name, app_id_saved=saved["app_id"])
+                         version=result.version, pkg=result.pkg_path.name, app_id_saved=saved["app_id"],
+                         warnings=warnings)

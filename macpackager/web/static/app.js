@@ -35,13 +35,44 @@ const fmt = {
 };
 
 // Must match API_VERSION in web/api_common.py (see there).
-const EXPECTED_API_VERSION = 7;
+const EXPECTED_API_VERSION = 8;
 
 // Tiny event bus so platform modules can react to finished jobs / sign-in changes.
 const bus = new EventTarget();
 const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail }));
 
 document.addEventListener("alpine:init", () => {
+  // -- connection to the macpackager server -----------------------------------------
+  // offline: it doesn't answer; asked again every few seconds, and "server-back" is emitted
+  // when it does. locked: it answers, but it was restarted, so this page (and its session
+  // token) belongs to the earlier run: only the new link from the terminal helps.
+  Alpine.store("conn", {
+    offline: false,
+    locked: false,
+    _timer: null,
+    lost() {
+      if (this.offline || this.locked) return;
+      this.offline = true;
+      this._timer = setInterval(() => this.probe(), 3000);
+    },
+    probe() { return api.get("/api/info").catch(() => {}); },   // its outcome arrives through the hooks
+    back() {
+      if (!this.offline) return;
+      this.offline = false;
+      clearInterval(this._timer);
+      emit("server-back");
+    },
+    lock() {
+      this.locked = true;
+      this.offline = false;
+      clearInterval(this._timer);
+    },
+  });
+  api.hooks.offline = () => Alpine.store("conn").lost();
+  api.hooks.online = () => Alpine.store("conn").back();
+  api.hooks.locked = () => Alpine.store("conn").lock();
+  api.hooks.signedOut = () => Alpine.store("auth").expired();
+
   // -- sign-in -------------------------------------------------------------------
   Alpine.store("auth", {
     loaded: false,
@@ -86,6 +117,18 @@ document.addEventListener("alpine:init", () => {
     async signOut() {
       await api.post("/api/auth/signout");
       await this.refresh();
+    },
+    // A request was refused as "not signed in" although the page still shows an account:
+    // the Microsoft session ended (refresh token expired or revoked). Say so once.
+    async expired() {
+      if (!this.signedIn || this._checking) return;
+      this._checking = true;
+      try {
+        await this.refresh();
+        if (!this.signedIn) Alpine.store("toast").show("Your Microsoft session has expired: sign in again.", "warn", 9000);
+      } finally {
+        this._checking = false;
+      }
     },
   });
 
@@ -227,8 +270,10 @@ document.addEventListener("alpine:init", () => {
     lines: [],           // {ts, text, level}
     tasks: [],           // progress bars: {stage, done, total, started, finished}
     stages: [],          // workflow steps: {name, status, message}
-    deviceCode: null,    // device code sign-in waiting: {user_code, verification_uri, ...}
-    browserSignin: null, // browser sign-in waiting: {timeout, redirect_uri}
+    deviceCode: null,    // device code sign-in waiting: {user_code, verification_uri, deadline, ...}
+    browserSignin: null, // browser sign-in waiting: {timeout, redirect_uri, deadline}
+    now: Date.now() / 1000,   // ticks every second (app shell), for the sign-in countdown
+    reconnecting: false, // the event stream was interrupted and the browser is reconnecting
     recent: [],
     _es: null,
     maxLines: 3000,
@@ -236,15 +281,28 @@ document.addEventListener("alpine:init", () => {
     follow(job) {
       if (this.job && this.job.id === job.id && this._es) return;
       if (this._es) this._es.close();
-      Object.assign(this, { job: { ...job }, lines: [], tasks: [], stages: [], deviceCode: null, browserSignin: null });
+      Object.assign(this, { job: { ...job }, lines: [], tasks: [], stages: [], deviceCode: null, browserSignin: null,
+                            reconnecting: false });
       this._es = api.followJob(job.id, {
         log: (e) => this._line(e.message, e.level, e.ts),
         progress: (e) => this._progress(e),
         stage: (e) => this._stage(e),
         status: (e) => this._status(e),
-        device_code: (e) => { this.deviceCode = e; this.browserSignin = null; },
-        browser_signin: (e) => { this.browserSignin = e; this.deviceCode = null; },
-        signin_end: () => { this.deviceCode = null; this.browserSignin = null; },
+        device_code: (e) => { this.deviceCode = { ...e, deadline: e.expires_in ? e.ts + e.expires_in : null }; this.browserSignin = null; },
+        browser_signin: (e) => { this.browserSignin = { ...e, deadline: e.timeout ? e.ts + e.timeout : null }; this.deviceCode = null; },
+        signin_end: () => {
+          this.deviceCode = null;
+          this.browserSignin = null;
+          // A build or publish that had to sign in again: the top bar should know (a sign-in
+          // job reports at its end instead, when the token is stored).
+          if (this.job && this.job.kind !== "signin") Alpine.store("auth").refresh();
+        },
+        open: () => { this.reconnecting = false; this._refollowed = 0; },
+        error: (closed) => {
+          if (closed) { this._streamLost(); return; }
+          this.reconnecting = true;
+          if (!Alpine.store("conn").offline) Alpine.store("conn").probe();   // "no connection" banner if the server is gone
+        },
         build_result: (e) => this._line(`built ${e.pkg} (${fmt.bytes(e.size)})${e.passthrough ? ", vendor pkg passed through" : ""}`),
         end: () => {
           this._es = null;
@@ -255,6 +313,57 @@ document.addEventListener("alpine:init", () => {
           if (this.job.kind === "signin") Alpine.store("auth").refresh();
         },
       });
+    },
+    // The event stream ended without the job's "end". Ask what became of the job, so the page
+    // doesn't wait forever for a job the server no longer has.
+    async _streamLost() {
+      const job = this.job;
+      this._es = null;
+      this.reconnecting = false;
+      this.deviceCode = null;
+      this.browserSignin = null;
+      if (!job) return;
+      let summary = null;
+      try {
+        summary = await api.get(`/api/jobs/${encodeURIComponent(job.id)}`);
+      } catch (e) {
+        if (e.code === "offline") {          // not even reachable: look again when it is
+          this.reconnecting = true;
+          this._resync = job.id;
+          return;
+        }
+      }
+      if (this.job !== job) return;          // the user moved on to another job meanwhile
+      if (summary) {
+        // Still known: replay it from the start. Not endlessly, if the stream fails every time.
+        this._refollowed = (this._refollowed || 0) + 1;
+        if (this._refollowed <= 3) return this.follow(summary);
+        job.error = "the live log of this job can't be read";
+        this._line("The live log of this job keeps failing. Reload the page to see how the job ended.", "error");
+      } else {
+        job.error = "the server was restarted while this job was running";
+        this._line("The server no longer knows this job: it was restarted while the job was running.", "error");
+        this._line("Check the project (and the app in Intune) before you run it again.", "error");
+      }
+      job.status = "lost";
+      emit("job-finished", job);
+    },
+    resync() {
+      if (!this._resync || !this.job || this.job.id !== this._resync) return;
+      this._resync = null;
+      this._streamLost();
+    },
+    // What the sign-in banner says when a job other than "Sign in" asks for a sign-in.
+    get signinReason() {
+      const j = this.job;
+      if (!j || j.kind === "signin" || !(this.deviceCode || this.browserSignin)) return "";
+      return `Your Microsoft session has expired. “${j.title}” is waiting and continues as soon as you have signed in again.`;
+    },
+    get signinLeft() {
+      const s = this.deviceCode || this.browserSignin;
+      if (!s || !s.deadline) return "";
+      const left = s.deadline - this.now;
+      return left > 0 ? `${fmt.duration(left)} left` : "time is up";
     },
     _line(text, level = "info", ts = Date.now() / 1000) {
       for (const part of String(text ?? "").replace(/\n$/, "").split("\n")) {
@@ -322,6 +431,14 @@ function appShell() {
     async init() {
       await this.loadInfo();
       bus.addEventListener("projects-dir-changed", () => this.loadInfo());
+      // The server answers again after an interruption: it may be a newer one (version check),
+      // the sign-in may have changed, and a job may have finished unseen.
+      bus.addEventListener("server-back", () => {
+        this.loadInfo();
+        Alpine.store("auth").refresh();
+        Alpine.store("console").resync();
+      });
+      setInterval(() => { Alpine.store("console").now = Date.now() / 1000; }, 1000);
       try {
         const saved = localStorage.getItem("macpkg.platform");
         if (saved && this.info?.platforms.some((p) => p.id === saved)) this.platform = saved;

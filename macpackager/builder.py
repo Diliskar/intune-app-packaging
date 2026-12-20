@@ -25,7 +25,7 @@ from typing import List, Optional
 
 from .config import installer_identities
 from .project import Project
-from .sources import BundleInfo, SourceInfo, extract_app_icon, open_source
+from .sources import BundleInfo, SourceInfo, describe_contents, extract_app_icon, open_source
 from .util import PackagingError, log, run
 
 
@@ -39,6 +39,7 @@ class BuildResult:
     icon_png: Optional[Path] = None
     components: List[str] = field(default_factory=list)
     signed_by: Optional[str] = None  # our signing identity; None if unsigned or passthrough
+    contents: Optional[dict] = None  # sources.describe_contents() of the installer
 
     @property
     def primary_bundle(self) -> Optional[BundleInfo]:
@@ -156,7 +157,9 @@ def build(project: Project, out_dir: Path, keep_workdir: bool = False,
     log.debug("workdir %s", work)
     try:
         with open_source(project.source, work, project.app_install_dir) as src:
-            return _build(project, src, work, out_dir, sign_identity)
+            result = _build(project, src, work, out_dir, sign_identity)
+            result.contents = describe_contents(src)
+            return result
     finally:
         if keep_workdir:
             log.info("kept workdir %s", work)

@@ -136,6 +136,7 @@ class WebTest(WebBase):
     def test_session_cookie_required(self):
         c = self.fresh_client()
         self.assertEqual(c.get("/api/info").status_code, 401)
+        self.assertEqual(c.get("/api/info").json()["code"], "session_locked")   # the page tells this from "not signed in"
         self.assertEqual(c.get("/").status_code, 401)
         self.assertIn("locked", c.get("/").text)
         self.assertEqual(c.get("/?token=wrong", follow_redirects=False).status_code, 403)
@@ -159,6 +160,15 @@ class WebTest(WebBase):
         self.assertEqual(self.client.get("/static/api.js").status_code, 200)
         self.assertEqual(self.fresh_client().get("/static/api.js").status_code, 401)
 
+    def test_page_and_scripts_are_always_revalidated(self):
+        # Chrome otherwise serves app.js from its cache for minutes after an update (seen in session 4).
+        for path in ("/", "/static/app.js", "/static/platform/macos.js", "/static/app.css"):
+            r = self.client.get(path)
+            self.assertEqual((r.status_code, r.headers.get("cache-control")), (200, "no-cache"), path)
+        r = self.client.get("/static/app.js", headers={"If-None-Match": self.client.get("/static/app.js").headers["etag"]})
+        self.assertEqual((r.status_code, r.headers.get("cache-control")), (304, "no-cache"))
+        self.assertEqual(self.client.get("/api/info").headers["cache-control"], "no-store")
+
     def test_info(self):
         info = self.client.get("/api/info").json()
         self.assertEqual([p["id"] for p in info["platforms"]], ["macos", "windows"])
@@ -172,6 +182,8 @@ class WebTest(WebBase):
         st = self.client.get("/api/auth/status").json()
         self.assertEqual((st["configured"], st["signed_in"]), (True, False))
         r = self.client.get("/api/groups?q=mac")
+        self.assertEqual((r.status_code, r.json()["code"]), (401, "not_signed_in"))
+        r = self.client.post("/api/groups/check", headers=H, json={"assignments": [{"group": "Mac - Pilot"}]})
         self.assertEqual((r.status_code, r.json()["code"]), (401, "not_signed_in"))
 
         job = self.client.post("/api/auth/signin", headers=H).json()
@@ -189,6 +201,21 @@ class WebTest(WebBase):
             self.assertEqual(self.client.get("/api/groups?q=mac").json()[0]["displayName"], "Mac - Pilot")
             self.assertEqual(s.call_args[0][1], "mac")
         self.assertEqual(self.client.get("/api/groups?q=m").json(), [])  # too short, no Graph call
+
+        # live check of assignment groups: one result per assignment, in order
+        from macpackager.intune.groups import GroupCheck
+        body = {"assignments": [{"intent": "available", "group": " Mac - Pilot "}, {"intent": "required", "group": "allUsers"}]}
+        with mock.patch("macpackager.intune.groups.check_assignments",
+                        return_value=[GroupCheck(0, "available", "Mac - Pilot", level="warning", message="devices only"),
+                                      GroupCheck(1, "required", "allUsers", kind="user")]) as check:
+            got = self.client.post("/api/groups/check", headers=H, json=body).json()
+        self.assertEqual([(g["index"], g["level"], g["message"], g["kind"]) for g in got],
+                         [(0, "warning", "devices only", None), (1, "ok", "", "user")])
+        sent = check.call_args[0][1]
+        self.assertEqual([(a.intent, a.target, a.exclude) for a in sent],
+                         [("available", "Mac - Pilot", False), ("required", "allUsers", False)])
+        for bad in ({"intent": "sometimes", "group": "x"}, {"intent": "required", "group": "  "}):
+            self.assertEqual(self.client.post("/api/groups/check", headers=H, json={"assignments": [bad]}).status_code, 400)
 
         self.assertFalse(self.client.post("/api/auth/signout", headers=H).json()["signed_in"])
 
@@ -666,6 +693,51 @@ class MacosApiTest(WebBase):
         self.assertEqual((app["id"], app["primaryBundleVersion"]), (new_id, "2.0.6"))
         self.assertNotIn("secret", app)
 
+    def test_missing_installer(self):
+        from macpackager import workflow
+        from macpackager.intune import content
+        demo = lambda: [i for i in self.client.get("/api/macos/projects").json() if i["name"] == "demo"][0]  # noqa: E731
+        src = self.projects / "demo" / "src.pkg"
+        graph, ctx = FakeGraph(), self.app.state.ctx
+
+        # never published: nothing can be done without the file, and both buttons say so at once
+        kept = src.read_bytes()
+        src.unlink()
+        self.assertEqual(demo()["status"], "error")
+        self.assertIn("installer not found", demo()["message"])
+        for action in ("build", "publish"):
+            r = self.client.post(f"/api/macos/projects/demo/{action}", headers=H, json={})
+            self.assertEqual(r.status_code, 400, action)
+            self.assertIn("Choose it again", r.json()["detail"])
+        self.assertEqual(self.client.get("/api/jobs").json(), [])
+
+        # published, then the installer goes away: metadata and assignments can still be published
+        src.write_bytes(kept)
+        with mock.patch.object(workflow, "build", side_effect=self.fake_build), \
+                mock.patch.object(ctx.auth, "graph", return_value=graph), \
+                mock.patch.object(content.time, "sleep", lambda s: None), \
+                mock.patch.object(content.requests, "put", return_value=mock.Mock(ok=True)):
+            job = self.client.post("/api/macos/projects/demo/publish", headers=H, json={}).json()
+            self.assertTrue(ctx.jobs.get(job["id"]).wait(5))
+            src.unlink()
+            listed = demo()
+            self.assertEqual(listed["status"], "nosource")
+            self.assertIn("Publish still updates metadata and assignments", listed["message"])
+            detail = self.client.get("/api/macos/projects/demo").json()
+            self.assertEqual((detail["status"], detail["source"]["exists"]), ("nosource", False))
+            self.assertEqual(self.client.post("/api/macos/projects/demo/build", headers=H).status_code, 400)
+            self.assertEqual(self.client.post("/api/macos/projects/demo/publish", headers=H,
+                                              json={"force_upload": True}).status_code, 400)
+            graph.calls.clear()
+            job = self.client.post("/api/macos/projects/demo/publish", headers=H, json={}).json()
+            events = sse_events(self.client, f"/api/jobs/{job['id']}/events")
+        status = events[-2][1]
+        self.assertEqual((status["status"], status["result"]["uploaded"]), ("succeeded", False))
+        self.assertEqual(len(status["result"]["warnings"]), 1)
+        warned = [e for k, e in events if k == "log" and e.get("level") == "warning"]
+        self.assertTrue(warned and warned[0]["message"].startswith("warning: installer not found"), events)
+        self.assertEqual([c[0] for c in graph.calls], ["PATCH", "POST"])
+
     def test_one_job_per_project(self):
         import threading
         from macpackager import workflow
@@ -698,6 +770,11 @@ class MacosApiTest(WebBase):
         r = self.client.put("/api/macos/projects/demo?dry_run=true", headers=H, json=body).json()
         self.assertTrue(r["valid"], r)
         self.assertTrue(r["changed"])
+        self.assertEqual(r["warnings"], [])
+        gone = {**body, "recipe": {**recipe, "source": "source/Gone.pkg"}}
+        r2 = self.client.put("/api/macos/projects/demo?dry_run=true", headers=H, json=gone).json()
+        self.assertTrue(r2["valid"])                      # saving is allowed; building is what needs the file
+        self.assertIn("installer not found: source/Gone.pkg", r2["warnings"][0])
         files = {x["file"]: x for x in r["diffs"]}
         self.assertIn("+  description: changed", files["recipe.yaml"]["lines"])
         self.assertTrue(files["scripts/postinstall.sh"]["new"])
@@ -804,6 +881,21 @@ class MacosApiTest(WebBase):
         self.assertEqual((d["name"], d["status"], d["source"]["path"]), ("superapp", "new", str(app.resolve())))
         self.assertEqual(d["recipe"]["intune"]["publisher"], "Acme")
         self.assertFalse((self.projects / ".incoming" / info["incoming_id"]).exists())   # cleaned up
+        # the wizard already looked inside the installer: the payload tree can show the app at once
+        self.assertNotIn("contents", info)
+        self.assertEqual(d["installer"], {"known": True, "kind": "app", "inner": "Super App.app", "items": [
+            {"path": "/Applications/Super App.app", "bundle_id": "com.acme.superapp", "version": "4.5"}]})
+
+        # a new download at the same path: unknown again, until it is inspected
+        st = app.stat()
+        os.utime(app, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        self.assertFalse(self.client.get("/api/macos/projects/superapp").json()["installer"]["known"])
+        job = self.client.post("/api/macos/projects/superapp/inspect", headers=H).json()
+        self.assertEqual((job["kind"], job["project"]), ("inspect", "superapp"))
+        status = sse_events(self.client, f"/api/jobs/{job['id']}/events")[-2][1]
+        self.assertEqual((status["status"], status["result"]["inner"]), ("succeeded", "Super App.app"))
+        self.assertTrue(self.client.get("/api/macos/projects/superapp").json()["installer"]["known"])
+        self.assertFalse(self.client.get("/api/macos/projects/demo").json()["installer"]["known"])
         self.assertIn("superapp", [p["name"] for p in self.client.get("/api/macos/projects").json()])
         self.assertNotIn(".incoming", [p["name"] for p in self.client.get("/api/macos/projects").json()])
 

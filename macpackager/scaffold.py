@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from .project import Project
-from .sources import SourceInfo, extract_app_icon, open_source
+from .sources import SourceInfo, describe_contents, extract_app_icon, open_source
 from .util import PackagingError, log
 
 DEFAULT_PREFIX = "com.example.pkg"
@@ -117,6 +117,7 @@ def inspect_installer(source: Path, prefix: Optional[str] = None, icon_out: Opti
             "pkg_version": src.pkg_version,
             "apps": [{"bundle_id": b.bundle_id, "version": b.version, "install_path": b.install_path} for b in top],
             "icon": str(icon) if icon else None,
+            "contents": describe_contents(src),
             "suggested": suggest(src, source, prefix),
         }
 

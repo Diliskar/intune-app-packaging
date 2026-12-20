@@ -5,6 +5,7 @@ const MACOS_STATUS = {
   new: { label: "Not published", cls: "" },
   published: { label: "Published", cls: "ok" },
   changed: { label: "Changed", cls: "warn" },
+  nosource: { label: "Installer missing", cls: "warn" },
   error: { label: "Problem", cls: "err" },
 };
 
@@ -18,6 +19,11 @@ function macosView() {
     intune: null,         // live app state from Intune
     intuneError: null,
     groupNames: {},
+    // Live check of the assignment groups (POST /api/groups/check). `sig` is the list it was
+    // made for: results are only shown while the list on screen is still that one.
+    groupCheck: { sig: null, byIndex: {}, error: null },
+    preflighting: false,
+    _checkTimer: null,
     script: null,         // {title, content} for the script viewer
     showYaml: false,
     sign: "default",      // default | on | off
@@ -31,7 +37,13 @@ function macosView() {
     scriptDrafts: {},       // rel -> content being edited
     scriptOriginal: {},     // rel -> content on disk when loaded (null = new file)
     editor: null,           // {slot, rel} for the open script editor
-    payloadFolder: "/Library/Preferences",
+    // payload tree (model: platform/macos-recipe.js)
+    payloadSel: { kind: "folder", path: "/Library/Preferences" },   // or {kind: "installer", path} / {kind: "file", index}
+    payloadClosed: {},      // path -> true for collapsed nodes
+    payloadFolders: [],     // folders made here that hold nothing yet (not part of the recipe)
+    payloadDirs: {},        // src -> true for added items known to be folders
+    payloadOver: null,      // key of the row a drag is over
+    payloadDrag: null,      // index of the added file being dragged
     uploads: [],            // {name, loaded, total}
     review: null,           // dry-run result
     saving: false,
@@ -54,6 +66,9 @@ function macosView() {
       bus.addEventListener("job-finished", (ev) => this.onJobFinished(ev.detail));
       bus.addEventListener("auth-changed", () => this.loadLive());
       bus.addEventListener("projects-dir-changed", () => this.onProjectsDirChanged());
+      // Back after an interruption: what is on screen may be stale (an open edit is left alone).
+      bus.addEventListener("server-back", () => { this.loadProjects(); if (!this.editing) this.loadDetail(); });
+      this.$watch("assignSig", () => this.scheduleGroupCheck());
       Alpine.store("settings").unsavedGuards.push(() => this.editing && this.dirty);
       window.addEventListener("focus", () => { if (!this.editing) this.loadProjects(); });
       window.addEventListener("beforeunload", (ev) => { if (this.editing && this.dirty) { ev.preventDefault(); ev.returnValue = ""; } });
@@ -73,7 +88,8 @@ function macosView() {
       try {
         this.projects = await api.get("/api/macos/projects");
       } catch (e) {
-        Alpine.store("toast").error(`Could not load projects: ${e.message}`);
+        // No connection, or a restarted server: the banner at the top already says so.
+        if (e.code !== "offline" && e.code !== "session_locked") Alpine.store("toast").error(`Could not load projects: ${e.message}`);
       } finally {
         this.loading = false;
       }
@@ -117,6 +133,7 @@ function macosView() {
         api.post("/api/groups/names", { ids }).then((names) => { this.groupNames = { ...this.groupNames, ...names }; })
           .catch(() => {});
       }
+      this.scheduleGroupCheck(0);
       if (d.app_id) {
         const name = d.name;
         try {
@@ -132,7 +149,7 @@ function macosView() {
     get recipe() { return this.detail?.recipe || {}; },
     get intuneCfg() { return this.recipe.intune || {}; },
     get assignments() { return this.intuneCfg.assignments || []; },
-    get busy() { return !!this.detail?.active_job || this.consoleBusyHere; },
+    get busy() { return !!this.detail?.active_job || this.consoleBusyHere || this.preflighting; },
     get consoleBusyHere() {
       const c = Alpine.store("console");
       return c.running && c.job?.project === this.selected;
@@ -157,16 +174,89 @@ function macosView() {
     },
     signValue() { return this.sign === "default" ? null : this.sign === "on"; },
 
+    // -- assignment check ----------------------------------------------------------------
+    // The assignments on screen: the draft while editing, else the saved recipe.
+    checkRows() {
+      const list = this.editing && this.draft ? this.draft.intune.assignments : this.assignments;
+      return list.map((a, i) => ({ i, intent: a.intent || "required", group: String(a.group ?? a.target ?? "").trim(), exclude: !!a.exclude }))
+        .filter((r) => r.group);
+    },
+    get assignSig() { return JSON.stringify([this.selected, this.checkRows()]); },
+    scheduleGroupCheck(delay = 700) {
+      clearTimeout(this._checkTimer);
+      this._checkTimer = setTimeout(() => {
+        // Not while a group is being typed or picked: half a name is not worth a lookup.
+        if (this.editing && this.groupRow !== null) this.scheduleGroupCheck();
+        else this.runGroupCheck();
+      }, delay);
+    },
+    // Returns the results (one per row of checkRows()), or null when nothing could be checked.
+    async runGroupCheck() {
+      clearTimeout(this._checkTimer);
+      const sig = this.assignSig, rows = this.checkRows();
+      const lookups = rows.some((r) => r.group !== "allDevices" && r.group !== "allUsers");
+      if (!this.detail || !lookups || !Alpine.store("auth").signedIn) {
+        this.groupCheck = { sig, byIndex: {}, error: null };
+        return null;
+      }
+      try {
+        const results = await api.post("/api/groups/check",
+          { assignments: rows.map(({ intent, group, exclude }) => ({ intent, group, exclude })) });
+        if (this.assignSig !== sig) return null;      // edited meanwhile: the watcher already asked again
+        const byIndex = {}, names = {};
+        results.forEach((r, k) => {
+          byIndex[rows[k].i] = r;
+          if (r.group_id && r.display_name) names[r.group_id] = r.display_name;
+        });
+        this.groupCheck = { sig, byIndex, error: null };
+        this.groupNames = { ...this.groupNames, ...names };
+        return results;
+      } catch (e) {
+        if (this.assignSig === sig) this.groupCheck = { sig, byIndex: {}, error: e.message };
+        return null;
+      }
+    },
+    checkFor(i) {
+      const c = this.groupCheck;
+      return c.sig === this.assignSig ? c.byIndex[i] || null : null;
+    },
+    checkMessage(i) { return this.checkFor(i)?.message || ""; },
+    checkSummary(i) {
+      const c = this.checkFor(i);
+      if (!c || c.message) return "";
+      // A name typed by hand: show which group it is.
+      const named = c.group_id && c.group_id.toLowerCase() !== String(c.target || "").toLowerCase() ? c.group_id : "";
+      return [c.summary, named].filter(Boolean).join(" · ");
+    },
+    checkClass(i) { return this.checkFor(i)?.level === "error" ? "err-text" : "warn-text"; },
+
     // -- actions -----------------------------------------------------------------------
     async build() {
       await this.startJob("build", { sign: this.signValue() });
     },
     async publish() {
       const d = this.detail;
+      // Signed in: look at the groups first, so a problem shows before anything is built or
+      // uploaded. Signed out, the publish job does the same check right after its sign-in.
+      let warnings = [];
+      this.preflighting = true;
+      try {
+        const results = (await this.runGroupCheck()) || [];
+        const errors = [...new Set(results.filter((r) => r.level === "error").map((r) => r.message))];
+        if (errors.length) {
+          Alpine.store("toast").error(`Can't publish, fix the assignments first: ${errors.join(" · ")}`);
+          return;
+        }
+        warnings = [...new Set(results.filter((r) => r.level === "warning").map((r) => r.message))];
+      } finally {
+        this.preflighting = false;
+      }
       const target = d.app_id ? `update "${this.intuneCfg.displayName || d.name}" in Intune` : "create a NEW app in Intune";
       const n = this.assignments.length;
       const msg = `This will ${target}` +
-        (n ? ` and REPLACE its assignments with the ${n} from the recipe.` : ".") + "\n\nContinue?";
+        (n ? ` and REPLACE its assignments with the ${n} from the recipe.` : ".") +
+        (warnings.length ? `\n\nWarning:\n${warnings.map((w) => `• ${w}`).join("\n")}` : "") +
+        `\n\n${warnings.length ? "Publish anyway?" : "Continue?"}`;
       if (!confirm(msg)) return;
       await this.startJob("publish", { sign: this.signValue(), force_upload: this.forceUpload });
     },
@@ -186,7 +276,10 @@ function macosView() {
       if (job.project === this.selected) await this.loadDetail();
       if (job.status === "succeeded" && job.kind === "publish" && job.result) {
         const r = job.result;
-        Alpine.store("toast").show(r.uploaded ? `Published ${r.version} to Intune` : "Intune metadata and assignments updated", "ok");
+        const done = r.uploaded ? `Published ${r.version} to Intune` : "Intune metadata and assignments updated";
+        const w = r.warnings?.length || 0;
+        if (w) Alpine.store("toast").show(`${done}, with ${w} warning${w > 1 ? "s" : ""} (see Activity)`, "warn", 12000);
+        else Alpine.store("toast").show(done, "ok");
       } else if (job.status === "succeeded" && job.kind === "build" && job.result) {
         Alpine.store("toast").show(`Built ${job.result.pkg}`, "ok");
       }
@@ -256,6 +349,11 @@ function macosView() {
             if (e.status === "failed") Object.assign(this.wizard, { step: "source", error: e.error });
           },
           end: () => {},
+          error: (closed) => {      // the server went away for good: don't leave the spinner turning
+            if (closed && this.wizard && this.wizard.jobId === job.id && this.wizard.step === "inspect") {
+              Object.assign(this.wizard, { step: "source", error: "The connection to the server was lost while inspecting. Choose the installer again." });
+            }
+          },
         });
       } catch (e) {
         w.error = e.message;
@@ -323,7 +421,9 @@ function macosView() {
       if (!this.canEdit) return;
       this.draft = macosDraftFromRecipe(this.detail.recipe);
       Object.assign(this, { scriptDrafts: {}, scriptOriginal: {}, editor: null, review: null, editing: true,
-                            groupQuery: {}, groupResults: [], groupRow: null });
+                            groupQuery: {}, groupResults: [], groupRow: null,
+                            payloadSel: { kind: "folder", path: "/Library/Preferences" }, payloadClosed: {},
+                            payloadFolders: [], payloadDirs: {}, payloadOver: null, payloadDrag: null });
       this.tab = "source";
       try { this.identities = (await api.get("/api/settings")).identities; } catch { this.identities = []; }
     },
@@ -417,27 +517,175 @@ function macosView() {
     },
 
     // payload ------------------------------------------------------------------------------
-    destFor(name) {
-      const folder = (this.payloadFolder || "/").replace(/\/+$/, "");
-      return `${folder}/${name}`;
+    // What the installer itself puts on the Mac, as far as the last build or inspection found out.
+    // Another installer was typed or chosen in the editor: what it contains is unknown until it is saved.
+    // (A getter, not a template expression: templates are still evaluated once after the draft is gone.)
+    get installerSwapped() {
+      return !!(this.editing && this.draft) && String(this.draft.source).trim() !== String(this.recipe.source ?? "").trim();
     },
-    async addPayloadFiles(files) {
+    get installerKnown() {
+      const ins = this.detail?.installer;
+      return !!ins && !!ins.known && !this.installerSwapped;
+    },
+    get installerItems() {
+      if (!this.installerKnown) return [];
+      const ins = this.detail.installer;
+      if (ins.kind !== "app") return ins.items;
+      // An app goes where the recipe says, so it follows the field on the Source tab.
+      const dir = macosNormPath((this.editing && this.draft ? this.draft.app_install_dir : this.recipe.app_install_dir) || "/Applications");
+      return dir ? [{ ...(ins.items[0] || {}), path: macosJoinPath(dir, ins.inner) }] : [];
+    },
+    get payloadTree() {
+      if (!(this.editing && this.draft)) return macosPayloadTree([], [], []);
+      return macosPayloadTree(this.installerItems, this.draft.files, [...MACOS_PAYLOAD_FOLDERS, ...this.payloadFolders]);
+    },
+    get payloadRows() { return macosPayloadRows(this.payloadTree, this.payloadClosed, true); },
+    // Read-only view: only what is in the package, everything open.
+    get payloadView() {
+      const files = (this.detail?.files || []).map((f) => ({ src: f.rel || f.path, dest: f.dest, mode: f.mode }));
+      return macosPayloadRows(macosPayloadTree(this.installerItems, files, []), {}, false);
+    },
+    payloadIcon(row, isDir) {
+      if (row.type === "installer") return "📦";
+      if (row.type === "folder" || isDir || row.hasChildren) return "📁";
+      return "📄";
+    },
+    payloadIsDir(row) {
+      const f = this.draft?.files[row.index];
+      if (!f) return false;
+      return !!this.payloadDirs[f.src] || (this.detail?.files || []).some((d) => d.is_dir && (d.rel === f.src || d.path === f.src));
+    },
+    payloadSelected(row) {
+      const sel = this.payloadSel;
+      return row.type === "file" ? sel.kind === "file" && sel.index === row.index : sel.kind !== "file" && sel.path === row.path;
+    },
+    payloadSelect(row) {
+      this.payloadSel = row.type === "file" ? { kind: "file", index: row.index } : { kind: row.type, path: row.path };
+    },
+    payloadToggle(row) {
+      if (this.payloadClosed[row.path]) delete this.payloadClosed[row.path];
+      else this.payloadClosed[row.path] = true;
+    },
+    // The selected added file (the recipe entry itself, so the side panel edits it in place).
+    get payloadFile() {
+      const sel = this.payloadSel;
+      return this.draft && sel.kind === "file" ? this.draft.files[sel.index] || null : null;
+    },
+    // The selected folder or installer bundle, as a row (null while a file is selected).
+    get payloadFolderRow() {
+      const sel = this.payloadSel;
+      if (sel.kind === "file") return null;
+      return this.payloadRows.find((r) => r.type !== "file" && r.path === sel.path)
+        || { type: "folder", path: sel.path, name: sel.path.split("/").pop(), count: 0, hasChildren: false };
+    },
+    // Where new files go: the selected folder, or the folder of the selected file.
+    get payloadTarget() {
+      const sel = this.payloadSel;
+      if (sel.kind !== "file") return sel.path;
+      const dest = macosNormPath(this.payloadFile?.dest);
+      return dest ? macosParentPath(dest) : "/Library/Preferences";
+    },
+    payloadReveal(path) {       // open every folder on the way to path
+      for (let p = path; p !== "/"; p = macosParentPath(p)) delete this.payloadClosed[p];
+      delete this.payloadClosed["/"];
+    },
+    addPayloadItem(src, name, folder, mode) {
+      const target = folder || this.payloadTarget;
+      this.draft.files.push({ src, dest: macosJoinPath(target, name), mode });
+      this.payloadReveal(target);
+      this.payloadSel = { kind: "file", index: this.draft.files.length - 1 };
+    },
+    async addPayloadFiles(files, folder) {
+      const target = folder || this.payloadTarget;     // fixed now: the selection moves while uploads run
       for (const file of files) {
         const r = await this.uploadOne("file", file);
-        if (r) this.draft.files.push({ src: r.rel, dest: this.destFor(file.name), mode: "0644" });
+        if (r) this.addPayloadItem(r.rel, file.name, target, "0644");
       }
     },
-    async uploadPayload() { await this.addPayloadFiles(await this.pickFiles(null, true)); },
+    async uploadPayload() { await this.addPayloadFiles(await this.pickFiles(null, true), this.payloadTarget); },
     async choosePayload() {
+      const target = this.payloadTarget;
       const path = await Alpine.store("picker").open({ title: "Add a file from this Mac (referenced, not copied)", accept: "any" });
-      if (path) this.draft.files.push({ src: path, dest: this.destFor(path.split("/").pop()), mode: "0644" });
+      if (path) this.addPayloadItem(path, path.split("/").pop(), target, "0644");
     },
-    onDrop(ev) {
+    async choosePayloadFolder() {
+      const target = this.payloadTarget;
+      const path = await Alpine.store("picker").open({ title: "Add a folder from this Mac (referenced, not copied)", accept: "folder" });
+      if (!path) return;
+      this.payloadDirs[path] = true;
+      this.addPayloadItem(path, path.split("/").pop(), target, "");   // no mode: it would be applied to every file in it
+    },
+    payloadNewFolder() {
+      const base = this.payloadTarget;
+      const name = (prompt(`New folder in ${base}`, "") || "").trim().replace(/^\/+|\/+$/g, "");
+      if (!name) return;
+      const path = macosNormPath(macosJoinPath(base, name));
+      if (!path) { Alpine.store("toast").error("That is not a usable folder name."); return; }
+      if (!this.payloadFolders.includes(path)) this.payloadFolders.push(path);
+      this.payloadReveal(path);
+      this.payloadSel = { kind: "folder", path };
+    },
+    // A folder made here that still holds nothing can be taken away again.
+    payloadFolderRemovable(row) {
+      return !!row && row.type === "folder" && !row.hasChildren && this.payloadFolders.includes(row.path);
+    },
+    payloadRemoveFolder(row) {
+      this.payloadFolders = this.payloadFolders.filter((p) => p !== row.path && !p.startsWith(row.path + "/"));
+      this.payloadSel = { kind: "folder", path: macosParentPath(row.path) };
+    },
+    removePayload(index) {
+      const dest = macosNormPath(this.draft.files[index]?.dest);
+      this.draft.files.splice(index, 1);
+      this.payloadDrag = null;
+      this.payloadSel = { kind: "folder", path: dest ? macosParentPath(dest) : "/Library/Preferences" };
+    },
+    // Files from a drop. A dropped folder arrives as an empty pseudo-file: it can't be uploaded.
+    droppedFiles(ev) {
+      const dt = ev.dataTransfer;
+      const files = [...(dt?.files || [])];
+      const folders = new Set([...(dt?.items || [])]
+        .filter((it) => it.kind === "file" && it.webkitGetAsEntry && it.webkitGetAsEntry()?.isDirectory)
+        .map((it) => it.getAsFile()?.name));
+      if (folders.size) Alpine.store("toast").show("Folders can't be dropped here: select the target folder and use “Folder from this Mac…”.", "warn", 8000);
+      return files.filter((f) => !folders.has(f.name));
+    },
+    onDrop(ev) {              // dropped on the tab, outside the tree: into the selected folder
       this.dropActive = false;
-      const files = [...(ev.dataTransfer?.files || [])];
-      if (files.length) this.addPayloadFiles(files);
+      this.payloadOver = null;
+      const files = this.droppedFiles(ev);
+      if (files.length) this.addPayloadFiles(files, this.payloadTarget);
+    },
+    payloadDragStart(ev, row) {
+      if (row.type !== "file") return;
+      this.payloadDrag = row.index;
+      if (ev.dataTransfer) { ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", row.path); }
+    },
+    // Dropped on a row: files from the Finder are added there, an added file dragged within the tree moves there.
+    payloadDrop(ev, row) {
+      const folder = row.type === "file" && !row.hasChildren ? macosParentPath(row.path) : row.path;
+      const moving = this.payloadDrag;
+      Object.assign(this, { dropActive: false, payloadOver: null, payloadDrag: null });
+      const files = this.droppedFiles(ev);
+      if (files.length) return this.addPayloadFiles(files, folder);
+      this.movePayload(moving, folder);
+    },
+    movePayload(index, folder) {
+      const f = index === null ? null : this.draft.files[index];
+      if (!f) return;
+      const from = macosNormPath(f.dest);
+      if (from && (folder === from || folder.startsWith(from + "/") || macosParentPath(from) === folder)) return;   // onto itself, or no move
+      f.dest = macosJoinPath(folder, (from || String(f.src)).split("/").pop());
+      this.payloadReveal(folder);
+      this.payloadSel = { kind: "file", index };
     },
     modeValid(m) { return !m || /^0?[0-7]{3}$/.test(m); },
+    async inspectInstaller() {
+      try {
+        Alpine.store("console").follow(await api.post(`/api/macos/projects/${encodeURIComponent(this.selected)}/inspect`));
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+      }
+    },
 
     // scripts ------------------------------------------------------------------------------
     slotPath(slot) {

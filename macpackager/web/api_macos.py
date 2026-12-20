@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -24,7 +25,7 @@ from ..builder import BuildResult, _safe
 from ..intune.content import APPS, portal_url
 from ..project import ICON_TYPES, Project, load_project
 from ..recipe_io import read_recipe, recipe_file, render_recipe, validate_text, write_text_validated
-from ..state import load_state
+from ..state import load_contents, load_state, save_contents
 from ..util import PackagingError, log
 from .api_common import get_ctx
 from .app import WebContext
@@ -92,12 +93,21 @@ def _icon_path(project: Project) -> Optional[Path]:
 
 
 def project_status(project: Project) -> dict:
-    """status: new | published | changed | error, plus a human-readable message."""
+    """status: new | published | changed | nosource | error, plus a human-readable message.
+
+    nosource: the installer file is gone, but its package is in Intune: metadata and
+    assignments can still be published.
+    """
     state = load_state(project)
     if not project.intune:
         return {"status": "error", "message": "recipe has no 'intune' section"}
     if not project.source.exists():
-        return {"status": "error", "message": f"source not found: {project.source}"}
+        if workflow.uploaded_before(project):
+            return {"status": "nosource",
+                    "message": f"installer not found: {project.source}. Package {state.get('version')} is in "
+                               "Intune, so Publish still updates metadata and assignments; choose the installer "
+                               "again to build or upload a new version"}
+        return {"status": "error", "message": f"installer not found: {project.source}"}
     if not project.intune.app_id:
         return {"status": "new", "message": "not published yet: Publish creates a new Intune app"}
     try:
@@ -120,6 +130,15 @@ def _signing(project: Project) -> dict:
                 "recipe_override": project.signing_enabled}
     except PackagingError as exc:
         return {"identity": None, "enabled": True, "error": str(exc), "recipe_override": project.signing_enabled}
+
+
+def _installer(project: Project) -> dict:
+    """What the installer puts on the Mac, if a build or inspection has found out (payload tree)."""
+    contents = load_contents(project)
+    if contents is None:
+        return {"known": False, "kind": None, "inner": None, "items": []}
+    return {"known": True, "kind": contents.get("kind"), "inner": contents.get("inner"),
+            "items": contents.get("items") or []}
 
 
 def _active_job(ctx: WebContext, name: str) -> Optional[dict]:
@@ -193,6 +212,7 @@ def get_project(name: str, ctx: WebContext = Depends(get_ctx)):
         "has_icon": _icon_path(project) is not None,
         "signing": _signing(project),
         "source": {**_file_info(project.source, d), "kind": INSTALLER_KINDS.get(project.source.suffix.lower())},
+        "installer": _installer(project),
         "files": [{**_file_info(f.src, d), "dest": f.dest, "mode": f"{f.mode:04o}" if f.mode is not None else None}
                   for f in project.files],
         "scripts": {"preinstall": _file_info(project.preinstall, d),
@@ -248,7 +268,9 @@ def _busy(ctx: WebContext, name: str) -> None:
 @router.post("/projects/{name}/build")
 def build_project(name: str, body: BuildIn = BuildIn(), ctx: WebContext = Depends(get_ctx)):
     d = project_dir(ctx, name)
-    load_project(d)  # validate now, so errors show immediately instead of in the job
+    project = load_project(d)  # validate now, so errors show immediately instead of in the job
+    if not project.source.exists():
+        raise PackagingError(workflow.missing_installer(project))
     _busy(ctx, name)
 
     def run(reporter):
@@ -264,6 +286,8 @@ def publish_project(name: str, body: PublishIn = PublishIn(), ctx: WebContext = 
     project = load_project(d)
     if not project.intune:
         raise PackagingError("recipe has no 'intune' section")
+    if not project.source.exists() and (body.force_upload or not workflow.uploaded_before(project)):
+        raise PackagingError(workflow.missing_installer(project))
     ctx.auth.provider  # raises 503 if Intune auth isn't configured
     _busy(ctx, name)
 
@@ -275,6 +299,27 @@ def publish_project(name: str, body: PublishIn = PublishIn(), ctx: WebContext = 
         return {**res.to_dict(), "portal_url": portal_url(res.app_id)}
 
     return ctx.jobs.submit("publish", f"Publish {name}", run, project=name).summary()
+
+
+@router.post("/projects/{name}/inspect")
+def inspect_project(name: str, ctx: WebContext = Depends(get_ctx)):
+    """Open the project's installer to learn what it installs (shown in the payload tree)."""
+    from ..scaffold import inspect_installer
+    d = project_dir(ctx, name)
+    project = load_project(d)
+    if not project.source.exists():
+        raise PackagingError(workflow.missing_installer(project))
+    _busy(ctx, name)
+
+    def run(reporter):
+        project = load_project(d)
+        reporter.log(f"inspecting {project.source.name}")
+        contents = inspect_installer(project.source)["contents"]
+        save_contents(project, contents)
+        reporter.log(f"found {contents['inner']}: " + (", ".join(i["path"] for i in contents["items"]) or "no bundles"))
+        return contents
+
+    return ctx.jobs.submit("inspect", f"Inspect {name}", run, project=name).summary()
 
 
 # -- Intune -------------------------------------------------------------------------------
@@ -388,13 +433,17 @@ def save_project(name: str, body: SaveIn, dry_run: bool = False, ctx: WebContext
     changed = any(x["changed"] for x in diffs)
 
     if dry_run:
-        error = None
+        error, warnings = None, []
         with _staged_scripts(scripts, only_missing=True):  # new scripts must exist to validate
             try:
                 validate_text(recipe, after)
             except PackagingError as exc:
                 error = str(exc)
-        return {"valid": error is None, "error": error, "changed": changed, "diffs": diffs}
+        # Valid, but worth a look before saving: the recipe may point at an installer that isn't there.
+        source = str(body.recipe.get("source") or "").strip()
+        if source and not (Path(source).expanduser() if source.startswith(("/", "~")) else d / source).exists():
+            warnings.append(f"installer not found: {source}. The recipe can be saved, but Build needs the file.")
+        return {"valid": error is None, "error": error, "warnings": warnings, "changed": changed, "diffs": diffs}
 
     _busy(ctx, name)
     if changed:
@@ -463,6 +512,7 @@ def read_image(name: str, rel: str, ctx: WebContext = Depends(get_ctx)):
 # 3. POST /projects -> create the folder + recipe; an uploaded installer moves into source/
 
 INCOMING = ".incoming"
+CONTENTS_FILE = "contents.json"
 INCOMING_ID = re.compile(r"^[0-9a-f]{16}$")
 INCOMING_MAX_AGE = 24 * 3600
 INSTALLER_SUFFIXES = {".dmg", ".pkg", ".mpkg", ".app"}
@@ -558,6 +608,7 @@ def inspect(body: InspectIn, request: Request, ctx: WebContext = Depends(get_ctx
         info["uploaded"] = bool(body.incoming_id)
         info["icon_url"] = f"/api/macos/incoming/{d.name}/icon" if info.pop("icon") else None
         info["prefix"] = prefix
+        (d / CONTENTS_FILE).write_text(json.dumps(info.pop("contents")))   # for the project made from it
         apps = info["apps"]
         reporter.log(f"found {info['inner']}: " + (f"{apps[0]['bundle_id']} {apps[0]['version']}" if apps
                                                      else f"pkg {info['pkg_identifier']} {info['pkg_version']}"))
@@ -631,6 +682,11 @@ def create_project(body: CreateIn, request: Request, ctx: WebContext = Depends(g
         if incoming and (incoming / "icon.png").is_file():  # where the builder puts the extracted icon
             (d / "dist").mkdir(exist_ok=True)
             shutil.copy2(incoming / "icon.png", d / "dist" / f"{_safe(project.name)}.png")
+        if incoming and (incoming / CONTENTS_FILE).is_file():  # the inspection already looked inside
+            try:
+                save_contents(project, json.loads((incoming / CONTENTS_FILE).read_text()))
+            except (OSError, ValueError):
+                pass
     except BaseException:
         if move and (d / "source" / src_path.name).exists():  # give the upload back before cleaning up
             shutil.move(str(d / "source" / src_path.name), str(src_path))

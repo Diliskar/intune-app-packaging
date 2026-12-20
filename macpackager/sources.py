@@ -53,6 +53,22 @@ class SourceInfo:
         return d
 
 
+def describe_contents(src: SourceInfo) -> dict:
+    """What the installer puts on the Mac, as far as its metadata says (for the payload tree).
+
+    kind "app": the app itself, installed into the recipe's app_install_dir (`inner` is its
+    name; the folder is the recipe's business). kind "pkg": the bundles its components
+    declare, at their install paths. A pkg can install more than that (plain files aren't
+    declared anywhere short of reading its payload), so this is context, not an inventory.
+    """
+    paths = [b.install_path.rstrip("/") for b in src.bundles]
+    outer = [b for b in src.bundles
+             if not any(b.install_path.rstrip("/").startswith(p + "/") for p in paths)]
+    return {"kind": src.kind, "inner": src.path.name, "pkg_identifier": src.pkg_identifier,
+            "items": [{"path": b.install_path.rstrip("/"), "bundle_id": b.bundle_id, "version": b.version}
+                      for b in outer]}
+
+
 # --------------------------------------------------------------------- .app
 
 def read_app(app: Path, install_dir: str = "/Applications") -> BundleInfo:

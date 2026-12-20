@@ -4,6 +4,7 @@ Engine functions take a `Reporter` (or, for backwards compatibility, a plain
 `callable(str)`) and report two kinds of things:
 
   reporter.log("content version 2")                 a log line
+  reporter.warn("group X holds devices only")       a log line the user should read
   with reporter.task("encrypting", total) as t:     a byte-based progress task
       t.advance(n)
 
@@ -28,6 +29,7 @@ class Event:
     done: Optional[int] = None      # bytes done (progress events)
     total: Optional[int] = None     # bytes total (progress events)
     status: Optional[str] = None    # stage events: "start" | "done" | "failed"
+    level: Optional[str] = None     # log events: "warning" (default: a plain line)
     ts: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
@@ -57,6 +59,10 @@ class Reporter:
 
     def log(self, message: str) -> None:
         pass
+
+    def warn(self, message: str) -> None:
+        """Something the user should read, but that doesn't stop the work."""
+        self.log(f"warning: {message}")
 
     def task(self, label: str, total: int) -> Task:
         return Task(label, total)
@@ -115,6 +121,9 @@ class EventReporter(Reporter):
 
     def log(self, message: str) -> None:
         self.sink(Event("log", message))
+
+    def warn(self, message: str) -> None:
+        self.sink(Event("log", f"warning: {message}", level="warning"))
 
     def stage(self, name: str, status: str, message: str = "") -> None:
         self.sink(Event("stage", message, stage=name, status=status))

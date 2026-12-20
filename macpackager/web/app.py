@@ -110,8 +110,8 @@ def create_app(projects_dir: Path, token: Optional[str] = None,
         authed = secrets.compare_digest(request.cookies.get(COOKIE, ""), ctx.token)
         if not authed:
             if path.startswith("/api/"):
-                return JSONResponse({"detail": "session locked: open the link printed by 'macpackager ui'"},
-                                    status_code=401)
+                return JSONResponse({"detail": "session locked: open the link printed by 'macpackager ui'",
+                                     "code": "session_locked"}, status_code=401)
             return HTMLResponse(LOCKED_PAGE, status_code=401)
         if request.method not in SAFE_METHODS:
             if request.headers.get(CSRF_HEADER) != "1" or \
@@ -120,6 +120,11 @@ def create_app(projects_dir: Path, token: Optional[str] = None,
         response = await call_next(request)
         if path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
+        elif "cache-control" not in response.headers:
+            # The page and its scripts: always ask whether they changed (a cheap 304 on localhost).
+            # Without this, browsers keep using a cached script for a while after an update,
+            # and the page runs old code against the new server.
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @app.exception_handler(NotSignedIn)
