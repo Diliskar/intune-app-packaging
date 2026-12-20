@@ -5,7 +5,8 @@ Intune without any error at all. So they are looked for up front:
 
 - a group name that matches no group, or several (publish would fail at /assign);
 - a group id that doesn't exist (deleted group, typo);
-- `available` for a group of devices: Intune offers available apps to users only;
+- `available` for a group of devices: Intune offers available apps to users only, but
+  accepts such an assignment without a word (seen in the test tenant);
 - excluding a device group from an assignment to users, or the other way round:
   Intune doesn't relate users to their devices, so that exclusion does nothing.
 

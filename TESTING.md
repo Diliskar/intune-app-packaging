@@ -159,9 +159,8 @@ Session 2 checked all of these in the test tenant, except the three sign-in item
 Added in session 4 (M5). **Checked on 2026-12-20 in headless Chrome** against a server with a
 pretend sign-in and a pretend Graph (`tests/browser/`), with real mouse, drag and file-drop
 events and screenshots; the group lookups were also run read-only against the tenant.
-`[x]` = seen working there. One real publish was done (an update of Rectangle, below).
-Not done: creating a new app in the tenant with these changes, and anything that needs a
-second Mac or a real synced folder.
+`[x]` = seen working there. Two real publishes were done (an update of Rectangle and a new
+throwaway app, below). Not done: anything that needs a second Mac or a real synced folder.
 - [x] **Payload tree** (Edit → 2 Payload): the installer's app *from the installer*, added
       files in their folders. **Inspect the installer** is offered while that is unknown.
 - [x] Select a folder → **Upload files…** puts the file there. Drop a file from the Finder
@@ -181,8 +180,11 @@ second Mac or a real synced folder.
 - [x] Against the tenant, read-only: `/groups/{id}` and `/groups/{id}/transitiveMembers`
       answer as the check expects (`@odata.type` on every member, 404 for an unknown id).
       The three local projects check clean.
-- [ ] Does Intune itself accept `available` for a device group at `/assign`? (The check only
-      warns; if Intune rejects it, the warning could become an error.) Needs a publish.
+- [x] Does Intune itself accept `available` for a device group at `/assign`? **Yes, silently**
+      (2026-12-20, on a throwaway app): an assigned device group, a dynamic device group,
+      and All users with an excluded device group were all accepted without an error. Only
+      the All devices virtual group is rejected. So the group check's warning is the only
+      place this shows, and it stays a warning (Intune offers no error to mirror).
 - [x] **Missing installer:** status *Installer missing*, Build disabled, **Choose it again…**
       opens Edit; Publish sends only metadata and assignments, with a warning; Force upload
       is refused. A path that isn't there is flagged in Review & save.
@@ -200,9 +202,11 @@ second Mac or a real synced folder.
       headless Chrome, the real server and sign-in): Rectangle with **Force upload** → group
       check (*4 users*, *1 user*), build, upload, content version 6, metadata, 2 assignments;
       confirmed in Intune afterwards (`committedContentVersion`, assignments).
-- [ ] The same for a new package (Publish creates the app) with the M5 changes.
+- [x] The same for a new package (2026-12-20): wizard with a dropped .dmg → assignment →
+      Publish with the warning in the confirmation → app created, appId saved, content
+      version 1, assignment set; confirmed in Intune. The throwaway app was deleted again.
 - [ ] Projects in a real synced OneDrive/SharePoint folder, and `.macpackager-state.json` on a
-      second Mac.
+      second Mac. Not possible on the development Mac: OneDrive is not installed there.
 
 The user confirmed on 2026-12-20 that the session 3 setup and sign-in work in the tenant.
 Which of the banner actions (switching method, Cancel) and the read-only environment

@@ -66,10 +66,11 @@ Confirmed live in the test tenant:
   version 6, metadata, the same two assignments; confirmed in Intune afterwards. The upload
   path through `content._put` and the pre-flight are therefore confirmed live.
 
+- Session 4, real tenant: **a new throwaway app created through the wizard and published**
+  (appId saved, content version 1, assignment set), used to answer the device-group question
+  (above), then deleted from Intune again together with its project folder.
+
 Not yet verified:
-- Creating a *new* app in the tenant with the M5 changes (only the update path was run).
-- Whether Intune's `/assign` rejects `available` for a device group or accepts it without
-  effect. The group check warns either way; if Intune rejects it, make it an error.
 - Uploads over 1 GB that run long enough to need the upload link renewed (`renewUpload`).
 - Re-wrapping a vendor pkg *with* added files on a live tenant (unit-tested only).
 - Detection for a pkg without any `.app` (falls back to the pkg identifier).
@@ -174,7 +175,10 @@ logic in the API layer.
   the app (`macos.publish(on_created=..., on_uploaded=...)`), or the next publish makes
   a duplicate.
 - **`available` can't target allDevices** (Intune: "Available Intent does not support the
-  AllDevices VirtualGroup"); available apps go to users. Device groups fail the same way.
+  AllDevices VirtualGroup"); available apps go to users. A real device *group* is different:
+  Intune accepts it at `/assign` without any error (tried in session 4 with an assigned and a
+  dynamic device group) and the app is then offered to nobody. The group check's warning is
+  the only place the user learns of it; don't turn it into an error on Intune's account.
 - **The group check runs before anything else in a publish** (`workflow.check_assignments`,
   right after the sign-in): an unresolvable group must stop it before the app is created,
   also on the metadata-only path, so the PATCH doesn't go out with assignments that can't
@@ -339,10 +343,15 @@ Alpine pitfalls hit in this session (keep in mind):
 
 1. Let the user look at M5 once; the payload tree and the toasts at the top are matters of
    taste as much as of function.
-2. Open tenant checks, none blocking: whether `/assign` rejects `available` for a device
-   group (needs a device group on a test app), a first publish of a new package with M5,
-   and the list in TESTING.md section 12.
+2. Open checks, none blocking: projects in a real synced OneDrive/SharePoint folder (OneDrive
+   is not installed on this Mac, so it needs the user's other machine), and the list in
+   TESTING.md section 12.
 3. Phase 2 (PLAN.md section 6): update flow, import from Intune.
+
+Testing against the tenant without the user: the cached sign-in works silently
+(`TokenProvider.from_config().silent()`), read-only Graph calls need nothing else. For a
+publish, ask first; use a throwaway app with a name that says so, and delete it afterwards
+(`DELETE /deviceAppManagement/mobileApps/{id}`).
 
 Not built from the M5 list, on purpose:
 - *New plist…* in the payload tree (a plist editor): phase 3.

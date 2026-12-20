@@ -296,8 +296,9 @@ A vendor pkg without added files or scripts is never re-signed; it keeps the ven
 - A vendor `.pkg` with no added files or scripts is uploaded unchanged, so its signature is kept.
 - `assign` **replaces** all assignments on the app with the ones in the recipe.
 - `available` assignments only work for users (All users or user groups), not for All devices
-  or device groups. The recipe check rejects `available` + `allDevices`; a device group is
-  found by the group check before publishing (a warning).
+  or device groups. The recipe check rejects `available` + `allDevices`. Intune itself
+  accepts `available` for a device group without an error, and the app is then offered to
+  nobody; the group check before publishing is what warns about it.
 - After a network error, Graph reads and updates are repeated, but not requests that create
   something: a repeated "create app" could leave a duplicate in Intune.
 - Uses Microsoft Graph **beta** (`macOSPkgApp`).

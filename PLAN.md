@@ -283,9 +283,9 @@ device install (Rectangle); metadata-only update to an existing app; vendor pkg 
       the pkg identifier as `bundleId`, so confirm what Intune reports.
 - [ ] Which intents (`available`, `uninstall`) the tenant accepts for `macOSPkgApp`.
       Found: `available` is rejected for All devices ("Available Intent does not support the
-      AllDevices VirtualGroup"); available apps go to users. Open: whether `/assign` also
-      rejects `available` for a device *group*, or accepts it without effect (the M5 group
-      check warns either way).
+      AllDevices VirtualGroup"); available apps go to users. `available` for a device
+      *group* is accepted by `/assign` without an error and without effect (tried in
+      session 4); the M5 group check warns about it.
 - [ ] Re-wrapped vendor pkgs with complex `Distribution` logic, such as Office or
       Adobe. Those may need passthrough plus an Intune post-script instead.
 - [ ] `minimumSupportedOperatingSystem` keys accepted on beta (`v13_0`, `v14_0`, `v15_0`, …).
