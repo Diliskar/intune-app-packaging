@@ -180,12 +180,12 @@ and requires a random per-launch token (passed in the opened URL, then a cookie 
 | M2 | Project list + project detail (read-only) + Build/Publish with live log. | ✅ |
 | M3 | Editing: all six steps as forms, save with YAML diff preview, file uploads. | ✅ |
 | M4 | New-package wizard: create folder, source pick/upload, inspect, prefill; settings dialog. | ✅ |
-| M5 | Polish: Payload tree, live group verification before publishing, error states, docs. | ✅ built and checked in headless Chrome (session 4); a publish to the tenant is still to do |
+| M5 | Polish: Payload tree, live group verification before publishing, error states, docs. | ✅ |
 
 All of M0–M4 were confirmed in the test tenant, including a real package update with a
 new installer version (see HANDOVER.md). M5 was clicked through in headless Chrome against
-a pretend Graph, and its group lookups were run read-only against the tenant; it has not
-published to the tenant yet (TESTING.md, section 11).
+a pretend Graph, and then used for one real update of Rectangle in the tenant (TESTING.md,
+section 11).
 
 After M4 (session 3): the Intune connection (tenant, application ID, sign-in method) moved
 from environment variables into the config file and the Settings dialog, and sign-in got a
@@ -267,7 +267,7 @@ and uploads a new content version. Still to do for phase 2:
 | Phase | Scope |
 |---|---|
 | **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
-| 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M5 built; M5 still needs a publish against the tenant (section 5). |
+| 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M5 done (section 5). |
 | 2 | Update existing apps, import from Intune, version history. |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |

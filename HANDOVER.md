@@ -11,8 +11,8 @@ Settings), so the projects can live in a synced SharePoint/OneDrive folder.
 Session 4 built M5 (polish): the group check before publishing, error states, and the
 payload tree. Sessions 1–3 are on `main` and pushed; session 4 was written on the branch
 `feature/m5-polish` (check `git log` / `git status` for whether it has been committed and
-merged since). **Next: one publish against the tenant with M5** (TESTING.md, section 11),
-then phase 2.
+merged since). M5 is confirmed in the browser and with one real publish. **Next: phase 2**
+(a few tenant checks are still open, TESTING.md sections 11 and 12).
 
 ## What this is
 
@@ -61,8 +61,13 @@ Confirmed live in the test tenant:
   (one group there has a `membershipRule` without being dynamic, so `groupTypes` must stay
   part of the test). The user has not looked at M5 themselves yet.
 
+- Session 4, real tenant: **Rectangle published from the web UI with Force upload** (real
+  server and sign-in, driven in headless Chrome): group check, build, upload, content
+  version 6, metadata, the same two assignments; confirmed in Intune afterwards. The upload
+  path through `content._put` and the pre-flight are therefore confirmed live.
+
 Not yet verified:
-- A publish against the real tenant with the M5 changes (the pretend Graph accepted it).
+- Creating a *new* app in the tenant with the M5 changes (only the update path was run).
 - Whether Intune's `/assign` rejects `available` for a device group or accepts it without
   effect. The group check warns either way; if Intune rejects it, make it an error.
 - Uploads over 1 GB that run long enough to need the upload link renewed (`renewUpload`).
@@ -72,8 +77,8 @@ Not yet verified:
   logic is tested, the actual `productbuild --sign` call is not.
 - `available` and `uninstall` assignment intents.
 
-**Phase 1b (web UI): M0–M4 done and confirmed in the browser against the test tenant; M5
-(polish) is built and confirmed in headless Chrome, not yet with a publish to the tenant.** Plan, decisions and milestones: `PLAN.md`
+**Phase 1b (web UI): M0–M5 done. M0–M4 were confirmed by the user in the browser against
+the test tenant; M5 by Claude in headless Chrome, including one publish to the tenant.** Plan, decisions and milestones: `PLAN.md`
 section 5.
 
 ## Environment
@@ -330,14 +335,14 @@ Alpine pitfalls hit in this session (keep in mind):
 - Push an object into a reactive array, then mutate `arr[arr.length - 1]` (the reactive
   copy), never the plain object you pushed; remove items by id. Not covered by a test.
 
-## Next: a publish with M5, then phase 2
+## Next: phase 2
 
-1. **One real publish from the web UI** with the user (TESTING.md, section 11): a new
-   package and an update, with the group check in the confirmation. And the open question
-   whether `/assign` rejects `available` for a device group.
-2. Let the user look at M5 once; the payload tree and the toasts at the top are matters of
+1. Let the user look at M5 once; the payload tree and the toasts at the top are matters of
    taste as much as of function.
-3. Then phase 2 (PLAN.md section 6): update flow, import from Intune.
+2. Open tenant checks, none blocking: whether `/assign` rejects `available` for a device
+   group (needs a device group on a test app), a first publish of a new package with M5,
+   and the list in TESTING.md section 12.
+3. Phase 2 (PLAN.md section 6): update flow, import from Intune.
 
 Not built from the M5 list, on purpose:
 - *New plist…* in the payload tree (a plist editor): phase 3.

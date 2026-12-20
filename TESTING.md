@@ -159,8 +159,9 @@ Session 2 checked all of these in the test tenant, except the three sign-in item
 Added in session 4 (M5). **Checked on 2026-12-20 in headless Chrome** against a server with a
 pretend sign-in and a pretend Graph (`tests/browser/`), with real mouse, drag and file-drop
 events and screenshots; the group lookups were also run read-only against the tenant.
-`[x]` = seen working there. **Not done: a publish against the real tenant with these
-changes**, and anything that needs a second Mac or a real synced folder.
+`[x]` = seen working there. One real publish was done (an update of Rectangle, below).
+Not done: creating a new app in the tenant with these changes, and anything that needs a
+second Mac or a real synced folder.
 - [x] **Payload tree** (Edit → 2 Payload): the installer's app *from the installer*, added
       files in their folders. **Inspect the installer** is offered while that is unknown.
 - [x] Select a folder → **Upload files…** puts the file there. Drop a file from the Finder
@@ -195,8 +196,11 @@ changes**, and anything that needs a second Mac or a real synced folder.
       the top bar shows the account again.
 - [x] **Settings → Projects folder** (session 3): the folder picker opens above the dialog,
       Escape closes only the picker, switching reloads the list, a missing folder is refused.
-- [ ] A publish against the real tenant from the web UI with the M5 changes (new package and
-      an update), as in section 6/9.
+- [x] An update against the real tenant from the web UI with the M5 changes (2026-12-20,
+      headless Chrome, the real server and sign-in): Rectangle with **Force upload** → group
+      check (*4 users*, *1 user*), build, upload, content version 6, metadata, 2 assignments;
+      confirmed in Intune afterwards (`committedContentVersion`, assignments).
+- [ ] The same for a new package (Publish creates the app) with the M5 changes.
 - [ ] Projects in a real synced OneDrive/SharePoint folder, and `.macpackager-state.json` on a
       second Mac.
 
