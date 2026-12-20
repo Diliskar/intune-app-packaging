@@ -7,7 +7,7 @@
   macpackager upload <project> <pkg>         upload an already built pkg
   macpackager apps                           list macOS PKG apps in Intune
   macpackager groups <search>                find Entra ID groups for assignments
-  macpackager config show|signing            global settings (default signing)
+  macpackager config show|signing|prefix|intune   global settings (signing, Intune connection)
   macpackager ui [--port 8765]               local web UI
 """
 from __future__ import annotations
@@ -21,7 +21,8 @@ from pathlib import Path
 
 from . import __version__, workflow
 from .builder import BuildResult
-from .config import CONFIG_PATH, installer_identities, load_config, save_config
+from .config import (CONFIG_PATH, SIGN_IN_METHODS, installer_identities, load_config, resolve_intune,
+                     save_config, validate_intune)
 from .events import CliReporter
 from .progress import BarAwareHandler
 from .project import load_project
@@ -33,7 +34,7 @@ from .util import PackagingError, log
 def _graph():
     from .intune.auth import TokenProvider
     from .intune.graph import GraphClient
-    return GraphClient(TokenProvider.from_env())
+    return GraphClient(TokenProvider.from_config())
 
 
 def cmd_inspect(args) -> None:
@@ -155,6 +156,19 @@ def cmd_config_show(args) -> None:
     print(f"identifier prefix:{' ' + cfg.identifier_prefix if cfg.identifier_prefix else ' (not set: com.example.pkg)'}")
     print(f"signing identity: {cfg.signing.identity or '(none)'}")
     print(f"sign by default:  {'yes' if cfg.signing.sign_by_default else 'no'}")
+    try:
+        conn = resolve_intune(cfg)
+    except PackagingError as exc:
+        print(f"intune:           {exc}")
+    else:
+        def src(key):
+            return " (from environment)" if conn.env[key] else ""
+        print(f"intune tenant:    {conn.tenant_id or '(not set)'}{src('tenant_id')}")
+        print(f"intune client id: {conn.client_id or '(not set)'}{src('client_id')}")
+        if conn.client_secret:
+            print("intune sign-in:   app-only (MACPKG_CLIENT_SECRET is set)")
+        else:
+            print(f"intune sign-in:   {conn.sign_in}{src('sign_in')}")
     ids = installer_identities()
     print("keychain identities (Developer ID Installer):")
     for i in ids:
@@ -173,6 +187,19 @@ def cmd_config_signing(args) -> None:
         raise PackagingError("set --identity before turning default signing on")
     if cfg.signing.identity and cfg.signing.identity not in installer_identities():
         log.warning("warning: %r is not a Developer ID Installer identity in your keychain", cfg.signing.identity)
+    save_config(cfg)
+    cmd_config_show(args)
+
+
+def cmd_config_intune(args) -> None:
+    cfg = load_config()
+    if args.tenant is not None:
+        cfg.intune.tenant_id = args.tenant.strip() or None
+    if args.client_id is not None:
+        cfg.intune.client_id = args.client_id.strip().lower() or None
+    if args.sign_in is not None:
+        cfg.intune.sign_in = args.sign_in
+    validate_intune(cfg.intune)
     save_config(cfg)
     cmd_config_show(args)
 
@@ -238,6 +265,12 @@ def main(argv=None) -> int:
     c = csub.add_parser("prefix", help="set the package identifier prefix for new projects")
     c.add_argument("prefix", help='e.g. com.contoso.pkg; "" to clear')
     c.set_defaults(func=cmd_config_prefix)
+    c = csub.add_parser("intune", help="set the tenant, app registration and sign-in method")
+    c.add_argument("--tenant", help='tenant id or domain, e.g. contoso.onmicrosoft.com; "" to clear')
+    c.add_argument("--client-id", help='Application (client) ID of the app registration; "" to clear')
+    c.add_argument("--sign-in", choices=SIGN_IN_METHODS,
+                   help="browser (needs redirect URI http://localhost) or device_code")
+    c.set_defaults(func=cmd_config_intune)
 
     args = p.parse_args(argv)
     handler = BarAwareHandler()

@@ -1,8 +1,11 @@
 """Web UI backend (M1): security, auth flow, jobs + SSE, settings, file browser."""
 import json
+import os
 import re
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -44,6 +47,42 @@ class FakeProvider:
         self.signed_in = False
 
 
+class WaitingProvider(FakeProvider):
+    """Interactive sign-in that waits for the user (`done`) and can be cancelled, like the real one."""
+    sign_in = "browser"
+
+    def __init__(self, on_device_code, on_browser, on_interactive_end):
+        super().__init__(on_device_code)
+        self.on_browser, self.on_interactive_end = on_browser, on_interactive_end
+        self.done, self._cancel, self.methods = threading.Event(), threading.Event(), []
+
+    def __call__(self, method=None):
+        method = method or self.sign_in
+        self.methods.append(method)
+        self._cancel.clear()
+        if method == "browser":
+            self.on_browser({"timeout": 300, "redirect_uri": "http://localhost"})
+        else:
+            self.on_device_code({"user_code": "ABCD-1234", "verification_uri": "https://microsoft.com/devicelogin"})
+        try:
+            while not self.done.is_set():
+                if self._cancel.wait(0.01):
+                    raise PackagingError("sign-in cancelled")
+        finally:
+            self.on_interactive_end()
+        self.signed_in = True
+        return "token"
+
+    def cancel_interactive(self):
+        self._cancel.set()
+
+
+def clean_env(**extra):
+    """os.environ without the developer's own MACPKG_* settings."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MACPKG_")}
+    return mock.patch.dict(os.environ, {**env, **extra}, clear=True)
+
+
 def sse_events(client, path, headers=None):
     events = []
     with client.stream("GET", path, headers=headers or {}) as resp:
@@ -70,7 +109,7 @@ class WebBase(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.providers = []
 
-        def factory(on_device_code):
+        def factory(on_device_code, **_callbacks):
             p = FakeProvider(on_device_code)
             self.providers.append(p)
             return p
@@ -156,7 +195,7 @@ class WebTest(WebBase):
     def test_auth_not_configured(self):
         from macpackager.web.app import create_app
 
-        def broken(on_device_code):
+        def broken(**_callbacks):
             raise PackagingError("set MACPKG_TENANT_ID and MACPKG_CLIENT_ID (see README)")
 
         app = create_app(self.tmp, TOKEN, provider_factory=broken)
@@ -167,6 +206,147 @@ class WebTest(WebBase):
             self.assertIn("MACPKG_TENANT_ID", st["error"])
             r = c.post("/api/auth/signin", headers=H)
             self.assertEqual((r.status_code, r.json()["code"]), (503, "auth_not_configured"))
+
+    def waiting_app(self):
+        from macpackager.web.app import create_app
+        providers = []
+
+        def factory(**callbacks):
+            providers.append(WaitingProvider(**callbacks))
+            return providers[-1]
+
+        app = create_app(self.tmp / "projects", TOKEN, provider_factory=factory)
+        client = TestClient(app, base_url=BASE)
+        client.__enter__()
+        self.addCleanup(client.__exit__, None, None, None)
+        client.cookies.set("macpkg_session", TOKEN)
+        return app, client, providers
+
+    def wait_for_event(self, app, job_id, kind, timeout=5):
+        job, deadline = app.state.ctx.jobs.get(job_id), time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            found = [e for e in job.events_since(0)[0] if e["kind"] == kind]
+            if found:
+                return found[0]
+            time.sleep(0.01)
+        self.fail(f"no {kind!r} event in job {job_id}: {job.events_since(0)[0]}")
+
+    def test_browser_signin_switch_to_code_and_cancel(self):
+        app, c, providers = self.waiting_app()
+        jobs = app.state.ctx.jobs
+        st = c.get("/api/auth/status").json()
+        self.assertEqual((st["signed_in"], st["sign_in"]), (False, "browser"))
+
+        first = c.post("/api/auth/signin", headers=H).json()
+        self.assertEqual(self.wait_for_event(app, first["id"], "browser_signin")["redirect_uri"], "http://localhost")
+        self.assertEqual(c.post("/api/auth/signin", headers=H).json()["id"], first["id"])   # still the same sign-in
+        self.assertEqual(c.get("/api/auth/status").json()["signin_job"], first["id"])
+        self.assertEqual(c.post("/api/auth/signin", headers=H, json={"method": "popup"}).status_code, 400)
+
+        # "Use a code instead": the waiting browser sign-in is replaced
+        second = c.post("/api/auth/signin", headers=H, json={"method": "device_code"}).json()
+        self.assertNotEqual(second["id"], first["id"])
+        self.assertTrue(jobs.get(first["id"]).wait(5))
+        self.assertEqual((jobs.get(first["id"]).status, jobs.get(first["id"]).error), ("failed", "sign-in cancelled"))
+        self.wait_for_event(app, first["id"], "signin_end")
+        self.assertEqual(self.wait_for_event(app, second["id"], "device_code")["user_code"], "ABCD-1234")
+        self.assertEqual(providers[0].methods, ["browser", "device_code"])
+
+        # Cancel
+        self.assertEqual(c.post("/api/auth/cancel").status_code, 403)                      # CSRF header needed
+        self.assertEqual(c.post("/api/auth/cancel", headers=H).json(), {"ok": True})
+        self.assertTrue(jobs.get(second["id"]).wait(5))
+        self.assertEqual(jobs.get(second["id"]).error, "sign-in cancelled")
+        self.assertFalse(c.get("/api/auth/status").json()["signed_in"])
+
+        # and a sign-in that the user finishes
+        third = c.post("/api/auth/signin", headers=H).json()
+        self.wait_for_event(app, third["id"], "browser_signin")
+        providers[0].done.set()
+        self.assertTrue(jobs.get(third["id"]).wait(5))
+        self.assertEqual(jobs.get(third["id"]).status, "succeeded")
+        kinds = [e["kind"] for e in jobs.get(third["id"]).events_since(0)[0]]
+        self.assertLess(kinds.index("browser_signin"), kinds.index("signin_end"))
+        self.assertTrue(c.get("/api/auth/status").json()["signed_in"])
+
+    def test_cancel_reaches_a_signin_that_has_not_started(self):
+        app, c, providers = self.waiting_app()
+        jobs, gate = app.state.ctx.jobs, threading.Event()
+        self.addCleanup(gate.set)
+        jobs.submit("build", "Busy", lambda reporter: gate.wait(5))
+        queued = c.post("/api/auth/signin", headers=H).json()
+        self.assertEqual(jobs.get(queued["id"]).status, "queued")
+        c.post("/api/auth/cancel", headers=H)
+        gate.set()
+        self.assertTrue(jobs.get(queued["id"]).wait(5))
+        self.assertEqual(jobs.get(queued["id"]).error, "sign-in cancelled")
+        self.assertEqual(providers[0].methods, [])          # never asked the user
+
+    def test_intune_settings_configure_the_sign_in_without_restart(self):
+        from macpackager.intune import auth as engine_auth
+        from macpackager.web.app import create_app
+        client_id = "11111111-2222-3333-4444-555555555555"
+        config = self.tmp / "config.yaml"
+        app = create_app(self.tmp / "projects", TOKEN)       # the real, config-file based sign-in
+        app.state.config_path = config
+        msal_app = mock.Mock()
+        msal_app.get_accounts.return_value = [{"username": "admin@contoso.com"}]
+        msal_app.acquire_token_silent.return_value = {"access_token": "t"}
+        with clean_env(), TestClient(app, base_url=BASE) as c, \
+                mock.patch.object(engine_auth.msal, "PublicClientApplication", return_value=msal_app) as public, \
+                mock.patch.object(engine_auth, "CACHE_PATH", self.tmp / "msal_cache.json"), \
+                mock.patch("macpackager.web.api_common.installer_identities", return_value=[]):
+            c.cookies.set("macpkg_session", TOKEN)
+            st = c.get("/api/auth/status").json()
+            self.assertFalse(st["configured"])
+            self.assertIn("tenant and client id not set", st["error"])
+            self.assertEqual(c.get("/api/settings").json()["intune"],
+                             {"tenant_id": None, "client_id": None, "sign_in": "browser", "env": {},
+                              "app_only": False, "error": None})
+
+            for bad in ({"tenant_id": "https://contoso.com/"}, {"client_id": "macpackager"}, {"sign_in": "popup"}):
+                self.assertEqual(c.put("/api/settings", headers=H, json={"intune": bad}).status_code, 400, bad)
+            self.assertFalse(config.exists())
+
+            s = c.put("/api/settings", headers=H, json={"intune": {
+                "tenant_id": " contoso.onmicrosoft.com ", "client_id": client_id.upper(), "sign_in": "browser"}}).json()
+            self.assertEqual((s["intune"]["tenant_id"], s["intune"]["client_id"]), ("contoso.onmicrosoft.com", client_id))
+            st = c.get("/api/auth/status").json()
+            self.assertEqual((st["configured"], st["signed_in"], st["tenant"], st["sign_in"]),
+                             (True, True, "contoso.onmicrosoft.com", "browser"))
+            self.assertEqual(public.call_args[0][0], client_id)
+            self.assertIn("login.microsoftonline.com/contoso.onmicrosoft.com", public.call_args[1]["authority"])
+
+            # only the method changes: same accounts, new provider
+            c.put("/api/settings", headers=H, json={"intune": {
+                "tenant_id": "contoso.onmicrosoft.com", "client_id": client_id, "sign_in": "device_code"}})
+            msal_app.remove_account.assert_not_called()
+            self.assertEqual(c.get("/api/auth/status").json()["sign_in"], "device_code")
+            # other settings leave the connection alone
+            builds = public.call_count
+            c.put("/api/settings", headers=H, json={"identifier_prefix": "com.contoso.pkg"})
+            c.get("/api/auth/status")
+            self.assertEqual(public.call_count, builds)
+            self.assertEqual(c.get("/api/settings").json()["intune"]["sign_in"], "device_code")
+
+            # another tenant: the cached account is signed out
+            c.put("/api/settings", headers=H, json={"intune": {
+                "tenant_id": "fabrikam.com", "client_id": client_id, "sign_in": "device_code"}})
+            msal_app.remove_account.assert_called_once_with({"username": "admin@contoso.com"})
+            self.assertEqual(c.get("/api/auth/status").json()["tenant"], "fabrikam.com")
+            self.assertIn("tenant_id: fabrikam.com", config.read_text())
+
+    def test_environment_overrides_intune_settings(self):
+        client_id = "11111111-2222-3333-4444-555555555555"
+        with clean_env(MACPKG_TENANT_ID="env.example.com", MACPKG_CLIENT_SECRET="s3cret"), \
+                mock.patch("macpackager.web.api_common.installer_identities", return_value=[]):
+            s = self.client.put("/api/settings", headers=H, json={"intune": {
+                "tenant_id": "contoso.onmicrosoft.com", "client_id": client_id}}).json()["intune"]
+        self.assertEqual((s["tenant_id"], s["env"], s["app_only"]),
+                         ("contoso.onmicrosoft.com", {"tenant_id": "env.example.com"}, True))
+        text = (self.tmp / "config.yaml").read_text()
+        self.assertIn("tenant_id: contoso.onmicrosoft.com", text)     # the file keeps its own value
+        self.assertNotIn("s3cret", text)                              # the secret is never written
 
     # -- jobs ---------------------------------------------------------------------------
     def test_job_events_logs_failure_and_resume(self):
@@ -603,7 +783,7 @@ class MacosApiTest(WebBase):
     def test_publish_requires_auth_config(self):
         from macpackager.web.app import create_app
 
-        def broken(on_device_code):
+        def broken(**_callbacks):
             raise PackagingError("set MACPKG_TENANT_ID and MACPKG_CLIENT_ID (see README)")
 
         app = create_app(self.projects, TOKEN, provider_factory=broken)

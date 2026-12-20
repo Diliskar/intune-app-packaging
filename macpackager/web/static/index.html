@@ -25,7 +25,10 @@
   <button class="small icon-btn" x-data @click="$store.settings.open()" title="Settings">⚙︎ Settings</button>
   <div class="auth" x-data>
     <template x-if="$store.auth.loaded && !$store.auth.configured">
-      <span class="pill warn" :title="$store.auth.error">Intune not configured</span>
+      <span class="auth-row">
+        <span class="pill warn" :title="$store.auth.error">Intune not configured</span>
+        <button class="primary small" @click="$store.settings.open()">Set up</button>
+      </span>
     </template>
     <template x-if="$store.auth.configured && $store.auth.signedIn">
       <span class="auth-row">
@@ -47,14 +50,29 @@
   Restart it (Ctrl+C in its terminal, then <code>uv run macpackager ui</code>) and open the new link.
 </div>
 
-<!-- device code: shown for whichever job needs an interactive sign-in -->
-<div class="devicecode-banner" x-data x-show="$store.console.deviceCode" x-transition>
+<!-- interactive sign-in: shown for whichever job needs it (sign-in, or a publish whose token expired) -->
+<div class="signin-banner" x-data x-show="$store.console.deviceCode" x-transition>
   <div>
     <strong>Microsoft sign-in:</strong> open
     <a :href="$store.console.deviceCode?.verification_uri" target="_blank" rel="noopener" x-text="$store.console.deviceCode?.verification_uri"></a>
     and enter
     <code class="code" x-text="$store.console.deviceCode?.user_code"></code>
     <button class="small" @click="$store.console.copyCode()">Copy code</button>
+  </div>
+  <div class="signin-actions">
+    <button class="small" x-show="$store.console.job?.kind === 'signin'" @click="$store.auth.signIn('browser')">Use the browser instead</button>
+    <button class="small" @click="$store.auth.cancelSignIn()">Cancel</button>
+  </div>
+</div>
+<div class="signin-banner" x-data x-show="$store.console.browserSignin" x-transition>
+  <div>
+    <strong>Microsoft sign-in:</strong> finish signing in in the browser tab that just opened.
+    <span class="muted small">If it shows error AADSTS50011, the app registration is missing the redirect URI
+      <code x-text="$store.console.browserSignin?.redirect_uri"></code>: use a code instead.</span>
+  </div>
+  <div class="signin-actions">
+    <button class="small" x-show="$store.console.job?.kind === 'signin'" @click="$store.auth.signIn('device_code')">Use a code instead</button>
+    <button class="small" @click="$store.auth.cancelSignIn()">Cancel</button>
   </div>
 </div>
 
@@ -725,6 +743,33 @@
           <small x-show="!$store.settings.data.identities.length">No Developer ID Installer identities found in the keychain.</small></label>
         <label class="field check"><input type="checkbox" x-model="$store.settings.form.sign_by_default">
           <span>Sign packages by default<small>Projects can override this in their Signing tab.</small></span></label>
+
+        <h4>Intune connection</h4>
+        <p class="err-text small" x-show="$store.settings.data.intune.error" x-text="$store.settings.data.intune.error"></p>
+        <label class="field"><span>Tenant</span>
+          <input type="text" class="mono" x-model="$store.settings.form.tenant_id" placeholder="contoso.onmicrosoft.com"
+                 :disabled="!$store.settings.editable('tenant_id')" autocomplete="off" spellcheck="false">
+          <small x-show="$store.settings.editable('tenant_id')">Tenant ID or domain.</small>
+          <small x-show="$store.settings.fromEnv('tenant_id')">Set by <code>MACPKG_TENANT_ID</code> in the environment the server was started from.</small></label>
+        <label class="field"><span>Application (client) ID</span>
+          <input type="text" class="mono" x-model="$store.settings.form.client_id" placeholder="00000000-0000-0000-0000-000000000000"
+                 :disabled="!$store.settings.editable('client_id')" autocomplete="off" spellcheck="false">
+          <small x-show="$store.settings.editable('client_id')">Of the app registration in Entra ID (see the README).</small>
+          <small x-show="$store.settings.fromEnv('client_id')">Set by <code>MACPKG_CLIENT_ID</code> in the environment the server was started from.</small></label>
+        <label class="field"><span>Sign-in method</span>
+          <select x-model="$store.settings.form.sign_in" :disabled="!$store.settings.editable('sign_in')">
+            <option value="browser">Browser</option>
+            <option value="device_code">Device code</option>
+          </select>
+          <small x-show="$store.settings.data.intune.app_only">Not used: <code>MACPKG_CLIENT_SECRET</code> is set, so the app signs in as itself.</small>
+          <small x-show="!$store.settings.data.intune.app_only && $store.settings.fromEnv('sign_in')">Set by <code>MACPKG_SIGN_IN</code> in the environment the server was started from.</small>
+          <small x-show="$store.settings.editable('sign_in') && $store.settings.form.sign_in === 'browser'">
+            Opens the Microsoft sign-in page. The app registration needs the redirect URI <code>http://localhost</code>
+            (platform &ldquo;Mobile and desktop applications&rdquo;).</small>
+          <small x-show="$store.settings.editable('sign_in') && $store.settings.form.sign_in === 'device_code'">
+            Shows a code to enter at microsoft.com/devicelogin. Needs &ldquo;Allow public client flows&rdquo;; Conditional Access
+            policies often block it.</small></label>
+        <p class="muted small" x-show="$store.auth.signedIn">Changing the tenant or the application signs you out.</p>
       </div>
     </template>
     <div class="modal-foot">

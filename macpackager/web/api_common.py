@@ -13,7 +13,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .. import __version__
-from ..config import CONFIG_PATH, installer_identities, load_config, save_config
+from ..config import (CONFIG_PATH, DEFAULT_SIGN_IN, IntuneSettings, installer_identities, load_config,
+                      resolve_intune, save_config, validate_intune)
 from ..util import PackagingError, log
 from .app import WebContext
 
@@ -22,7 +23,7 @@ router = APIRouter(prefix="/api")
 # Bump when the API changes in a way the frontend depends on. The page compares it with
 # its own EXPECTED_API_VERSION: static files are re-read on every request, Python code
 # only on restart, so after an update the page can be newer than the running server.
-API_VERSION = 5
+API_VERSION = 6
 
 PLATFORMS = [
     {"id": "macos", "label": "macOS", "enabled": True},
@@ -52,9 +53,20 @@ def auth_status(ctx: WebContext = Depends(get_ctx)):
     return ctx.auth.status()
 
 
+class SignInIn(BaseModel):
+    method: Optional[str] = None     # "browser" | "device_code"; omitted = the configured method
+
+
 @router.post("/auth/signin")
-def auth_signin(ctx: WebContext = Depends(get_ctx)):
-    return ctx.auth.start_signin().summary()
+def auth_signin(body: Optional[SignInIn] = None, ctx: WebContext = Depends(get_ctx)):
+    return ctx.auth.start_signin(body.method if body else None).summary()
+
+
+@router.post("/auth/cancel")
+def auth_cancel(ctx: WebContext = Depends(get_ctx)):
+    """Stop a sign-in that is waiting for the user (browser tab or device code)."""
+    ctx.auth.cancel_signin()
+    return {"ok": True}
 
 
 @router.post("/auth/signout")
@@ -143,9 +155,16 @@ class SigningIn(BaseModel):
     sign_by_default: bool = False
 
 
+class IntuneIn(BaseModel):
+    tenant_id: Optional[str] = None              # "" or null = clear
+    client_id: Optional[str] = None
+    sign_in: Optional[str] = None                # "" or null = default
+
+
 class SettingsIn(BaseModel):
     signing: Optional[SigningIn] = None          # omitted = unchanged
     identifier_prefix: Optional[str] = None      # omitted = unchanged, "" = clear
+    intune: Optional[IntuneIn] = None            # omitted = unchanged
 
 
 def _identities() -> List[str]:
@@ -182,6 +201,29 @@ def effective_prefix(request: Request) -> str:
         or DEFAULT_PREFIX
 
 
+def _intune_settings(cfg) -> dict:
+    """Stored values, plus what the environment overrides (shown read-only in the UI)."""
+    try:
+        conn = resolve_intune(cfg)
+        effective, error = {"tenant_id": conn.tenant_id, "client_id": conn.client_id, "sign_in": conn.sign_in}, None
+        env, secret = conn.env, bool(conn.client_secret)
+    except PackagingError as exc:   # bad sign_in value in the file or environment
+        effective, error, env, secret = {}, str(exc), {}, False
+    return {"tenant_id": cfg.intune.tenant_id, "client_id": cfg.intune.client_id,
+            "sign_in": cfg.intune.sign_in or DEFAULT_SIGN_IN,
+            "env": {k: effective.get(k) for k, from_env in env.items() if from_env},
+            "app_only": secret, "error": error}
+
+
+def _connection_key(cfg):
+    """(tenant, client id), sign-in method actually in effect; None if they can't be resolved."""
+    try:
+        conn = resolve_intune(cfg)
+    except PackagingError:
+        return None, None
+    return (conn.tenant_id, conn.client_id), conn.sign_in
+
+
 @router.get("/settings")
 def get_settings(request: Request):
     from ..scaffold import DEFAULT_PREFIX, suggested_prefix
@@ -190,6 +232,7 @@ def get_settings(request: Request):
     return {"signing": {"identity": cfg.signing.identity, "sign_by_default": cfg.signing.sign_by_default},
             "identities": _identities(), "config_path": str(path),
             "identifier_prefix": cfg.identifier_prefix,
+            "intune": _intune_settings(cfg),
             "identifier_prefix_suggested": suggested_prefix(project_identifiers(get_ctx(request).projects_dir))
             or DEFAULT_PREFIX}
 
@@ -209,7 +252,18 @@ def put_settings(body: SettingsIn, request: Request):
         if prefix and not PREFIX_RE.match(prefix):
             raise PackagingError(f"invalid identifier prefix {prefix!r}: use something like com.contoso.pkg")
         cfg.identifier_prefix = prefix or None
+    before = _connection_key(cfg)
+    if body.intune is not None:
+        cfg.intune = IntuneSettings(tenant_id=(body.intune.tenant_id or "").strip() or None,
+                                    client_id=(body.intune.client_id or "").strip().lower() or None,
+                                    sign_in=(body.intune.sign_in or "").strip() or None)
+        validate_intune(cfg.intune)
     save_config(cfg, path)
+    after = _connection_key(cfg)
+    if after != before:
+        # Rebuild the sign-in for the new settings. Accounts of another tenant or app
+        # registration can't be used with the new one, so they are signed out.
+        get_ctx(request).auth.reset(sign_out=after[0] != before[0])
     return get_settings(request)
 
 

@@ -30,7 +30,7 @@ const api = (() => {
     return data;
   }
 
-  // Follow a job's server-sent events. handlers: {log, progress, stage, status, device_code, end, ...}
+  // Follow a job's server-sent events. handlers: {log, progress, stage, status, device_code, browser_signin, signin_end, end, ...}
   // Returns the EventSource; it reconnects (and resumes via Last-Event-ID) on its own.
   function followJob(jobId, handlers) {
     const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);

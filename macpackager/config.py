@@ -4,6 +4,14 @@ signing:
   identity: "Developer ID Installer: Contoso Ltd (TEAMID1234)"
   sign_by_default: true
 identifier_prefix: com.contoso.pkg     # new projects get <prefix>.<app> as package identifier
+intune:
+  tenant_id: contoso.onmicrosoft.com   # tenant id or domain
+  client_id: <application-id>          # app registration (see README)
+  sign_in: browser                     # browser | device_code
+
+The Intune values can be overridden per shell with MACPKG_TENANT_ID,
+MACPKG_CLIENT_ID and MACPKG_SIGN_IN. The client secret for app-only auth is
+never stored here: it only comes from MACPKG_CLIENT_SECRET.
 """
 from __future__ import annotations
 
@@ -11,7 +19,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Mapping, Optional
 
 import yaml
 
@@ -26,10 +34,69 @@ class SigningSettings:
     sign_by_default: bool = False
 
 
+SIGN_IN_METHODS = ("browser", "device_code")
+DEFAULT_SIGN_IN = "browser"
+TENANT_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")  # tenant id (GUID) or domain
+CLIENT_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+
+
+@dataclass
+class IntuneSettings:
+    """The `intune:` section as stored in the file (before environment overrides)."""
+    tenant_id: Optional[str] = None
+    client_id: Optional[str] = None
+    sign_in: Optional[str] = None      # None = DEFAULT_SIGN_IN
+
+
 @dataclass
 class Config:
     signing: SigningSettings = field(default_factory=SigningSettings)
     identifier_prefix: Optional[str] = None
+    intune: IntuneSettings = field(default_factory=IntuneSettings)
+
+
+@dataclass
+class IntuneConnection:
+    """Effective Intune connection: environment variables win over the config file."""
+    tenant_id: Optional[str]
+    client_id: Optional[str]
+    client_secret: Optional[str]
+    sign_in: str
+    env: Dict[str, bool]               # which of tenant_id/client_id/sign_in came from the environment
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.tenant_id and self.client_id)
+
+
+def _text(value) -> Optional[str]:
+    return str(value).strip() or None if value is not None else None
+
+
+def validate_intune(settings: IntuneSettings) -> None:
+    if settings.tenant_id and not TENANT_RE.match(settings.tenant_id):
+        raise PackagingError(f"invalid tenant {settings.tenant_id!r}: use the tenant id or a domain "
+                             "like contoso.onmicrosoft.com")
+    if settings.client_id and not CLIENT_ID_RE.match(settings.client_id):
+        raise PackagingError(f"invalid client id {settings.client_id!r}: use the Application (client) ID "
+                             "of the app registration")
+    if settings.sign_in and settings.sign_in not in SIGN_IN_METHODS:
+        raise PackagingError(f"invalid sign-in method {settings.sign_in!r}: use {' or '.join(SIGN_IN_METHODS)}")
+
+
+def resolve_intune(cfg: Config, env: Optional[Mapping[str, str]] = None) -> IntuneConnection:
+    """Environment (MACPKG_TENANT_ID, MACPKG_CLIENT_ID, MACPKG_SIGN_IN) > config file > defaults."""
+    env = os.environ if env is None else env
+    from_env = {"tenant_id": _text(env.get("MACPKG_TENANT_ID")), "client_id": _text(env.get("MACPKG_CLIENT_ID")),
+                "sign_in": _text(env.get("MACPKG_SIGN_IN"))}
+    sign_in = from_env["sign_in"] or cfg.intune.sign_in or DEFAULT_SIGN_IN
+    if sign_in not in SIGN_IN_METHODS:
+        where = "MACPKG_SIGN_IN" if from_env["sign_in"] else "intune.sign_in in the config file"
+        raise PackagingError(f"{where} must be {' or '.join(SIGN_IN_METHODS)}, not {sign_in!r}")
+    return IntuneConnection(tenant_id=from_env["tenant_id"] or cfg.intune.tenant_id,
+                            client_id=from_env["client_id"] or cfg.intune.client_id,
+                            client_secret=_text(env.get("MACPKG_CLIENT_SECRET")), sign_in=sign_in,
+                            env={k: bool(v) for k, v in from_env.items()})
 
 
 def load_config(path: Path = CONFIG_PATH) -> Config:
@@ -37,9 +104,12 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         return Config()
     data = yaml.safe_load(path.read_text()) or {}
     s = data.get("signing") or {}
+    i = data.get("intune") or {}
     return Config(signing=SigningSettings(identity=s.get("identity") or None,
                                           sign_by_default=bool(s.get("sign_by_default", False))),
-                  identifier_prefix=data.get("identifier_prefix") or None)
+                  identifier_prefix=data.get("identifier_prefix") or None,
+                  intune=IntuneSettings(tenant_id=_text(i.get("tenant_id")), client_id=_text(i.get("client_id")),
+                                        sign_in=_text(i.get("sign_in"))))
 
 
 def save_config(cfg: Config, path: Path = CONFIG_PATH) -> None:
@@ -47,6 +117,10 @@ def save_config(cfg: Config, path: Path = CONFIG_PATH) -> None:
     data = {"signing": {"identity": cfg.signing.identity, "sign_by_default": cfg.signing.sign_by_default}}
     if cfg.identifier_prefix:
         data["identifier_prefix"] = cfg.identifier_prefix
+    intune = {k: v for k, v in (("tenant_id", cfg.intune.tenant_id), ("client_id", cfg.intune.client_id),
+                                ("sign_in", cfg.intune.sign_in)) if v}
+    if intune:
+        data["intune"] = intune
     path.write_text(yaml.safe_dump(data, sort_keys=False))
 
 

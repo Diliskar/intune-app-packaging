@@ -76,7 +76,7 @@ class Job:
 
 
 class JobReporter(EventReporter):
-    """EventReporter writing into a job; `emit` allows extra event kinds (e.g. device_code)."""
+    """EventReporter writing into a job; `emit` allows extra event kinds (e.g. device_code, browser_signin)."""
 
     def __init__(self, job: Job):
         super().__init__(job.emit_event)

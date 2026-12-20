@@ -269,7 +269,7 @@ def publish_project(name: str, body: PublishIn = PublishIn(), ctx: WebContext = 
 
     def run(reporter):
         project = load_project(d)
-        graph = ctx.auth.graph(interactive=True)  # device code (if needed) shows up in this job
+        graph = ctx.auth.graph(interactive=True)  # a sign-in prompt (if needed) shows up in this job
         res = workflow.publish_project(project, graph, reporter, sign=body.sign, force_upload=body.force_upload,
                                        on_build=lambda r: reporter.emit("build_result", **build_dict(r)))
         return {**res.to_dict(), "portal_url": portal_url(res.app_id)}

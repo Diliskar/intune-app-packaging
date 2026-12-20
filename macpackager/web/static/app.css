@@ -79,8 +79,11 @@ select { font: inherit; color: var(--text); background: var(--surface); border: 
 .pill.warn { color: var(--warn); border-color: currentColor; }
 .pill.err { color: var(--err); border-color: currentColor; }
 
-.devicecode-banner { background: var(--accent-soft); border-bottom: 1px solid var(--accent); padding: 10px 16px; overflow-wrap: anywhere; }
-.devicecode-banner .code { font-size: 16px; font-weight: 650; letter-spacing: .08em; margin: 0 6px; }
+.signin-banner { background: var(--accent-soft); border-bottom: 1px solid var(--accent); padding: 10px 16px; overflow-wrap: anywhere;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.signin-banner > div:first-child { flex: 1 1 320px; }
+.signin-actions { display: inline-flex; gap: 8px; }
+.signin-banner .code { font-size: 16px; font-weight: 650; letter-spacing: .08em; margin: 0 6px; }
 
 /* layout: projects | content | console */
 .shell { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 380px; }
@@ -269,6 +272,7 @@ input.invalid { border-color: var(--err); }
 .wizard-details { grid-template-columns: minmax(280px, 1fr) minmax(320px, 2fr); }
 @media (max-width: 900px) { .wizard-details { grid-template-columns: minmax(0, 1fr); } }
 .settings { width: min(560px, 100%); }
-.settings-body { padding: 14px; max-width: none; }
+.settings-body { padding: 14px; max-width: none; overflow-y: auto; }
+.settings-body h4 { margin: 6px 0 0; }
 
 .outdated-banner { background: color-mix(in srgb, var(--warn) 18%, var(--surface)); border-bottom: 1px solid var(--warn); padding: 10px 16px; }

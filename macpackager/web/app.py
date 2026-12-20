@@ -25,8 +25,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
+from ..config import CONFIG_PATH
 from ..util import PackagingError
-from .auth import AuthNotConfigured, AuthService, NotSignedIn, ProviderFactory, _env_provider
+from .auth import AuthNotConfigured, AuthService, NotSignedIn, ProviderFactory, config_provider
 from .jobs import JobManager
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -69,12 +70,15 @@ def _origin_ok(origin: Optional[str], hosts: Sequence[str]) -> bool:
 
 
 def create_app(projects_dir: Path, token: Optional[str] = None,
-               provider_factory: ProviderFactory = _env_provider,
+               provider_factory: Optional[ProviderFactory] = None,
                allowed_hosts: Sequence[str] = DEFAULT_HOSTS) -> FastAPI:
     jobs = JobManager()
+    # Default sign-in: tenant and app registration from the settings file the app uses
+    # (app.state.config_path in tests), read again whenever the settings change.
+    factory = provider_factory or config_provider(lambda: getattr(app.state, "config_path", CONFIG_PATH))
     ctx = WebContext(projects_dir=Path(projects_dir).expanduser().resolve(),
                      token=token or secrets.token_urlsafe(32), jobs=jobs,
-                     auth=AuthService(jobs, provider_factory), allowed_hosts=tuple(allowed_hosts))
+                     auth=AuthService(jobs, factory), allowed_hosts=tuple(allowed_hosts))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

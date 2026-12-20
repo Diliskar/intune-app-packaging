@@ -35,7 +35,7 @@ const fmt = {
 };
 
 // Must match API_VERSION in web/api_common.py (see there).
-const EXPECTED_API_VERSION = 5;
+const EXPECTED_API_VERSION = 6;
 
 // Tiny event bus so platform modules can react to finished jobs / sign-in changes.
 const bus = new EventTarget();
@@ -57,21 +57,30 @@ document.addEventListener("alpine:init", () => {
         const was = this.signedIn;
         Object.assign(this, { loaded: true, configured: st.configured, signedIn: !!st.signed_in,
                               account: st.account, error: st.error || null });
-        if (st.signin_job) Alpine.store("console").follow({ id: st.signin_job, title: "Sign in to Microsoft" });
+        if (st.signin_job) Alpine.store("console").follow({ id: st.signin_job, kind: "signin", title: "Sign in to Microsoft" });
         if (was !== this.signedIn) emit("auth-changed", this.signedIn);
       } catch (e) {
         this.error = e.message;
       }
     },
-    async signIn() {
+    // method: "browser" | "device_code" for this sign-in only (replaces one that is waiting);
+    // omitted: the method chosen in Settings.
+    async signIn(method) {
       this.busy = true;
       try {
-        const job = await api.post("/api/auth/signin");
+        const job = await api.post("/api/auth/signin", method ? { method } : undefined);
         Alpine.store("console").follow(job);
       } catch (e) {
         Alpine.store("toast").error(e.message);
       } finally {
         this.busy = false;
+      }
+    },
+    async cancelSignIn() {
+      try {
+        await api.post("/api/auth/cancel");
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
       }
     },
     async signOut() {
@@ -140,18 +149,26 @@ document.addEventListener("alpine:init", () => {
     cancel() { this.choose(null); },
   });
 
-  // -- global settings (signing defaults, identifier prefix) ---------------------------
+  // -- global settings (signing defaults, identifier prefix, Intune connection) --------
   Alpine.store("settings", {
     visible: false,
     data: null,
     form: null,
     saving: false,
+    // Intune values set by an environment variable can't be changed here (the variable wins).
+    fromEnv(key) { return !!this.data && key in this.data.intune.env; },
+    editable(key) { return !this.fromEnv(key) && !(key === "sign_in" && this.data?.intune.app_only); },
     async open() {
       this.visible = true;
       try {
         this.data = await api.get("/api/settings");
+        const intune = this.data.intune;
+        // Values overridden by the environment are shown (read-only) instead of the stored ones.
         this.form = { identifier_prefix: this.data.identifier_prefix || "",
-                      identity: this.data.signing.identity || "", sign_by_default: this.data.signing.sign_by_default };
+                      identity: this.data.signing.identity || "", sign_by_default: this.data.signing.sign_by_default,
+                      tenant_id: intune.env.tenant_id || intune.tenant_id || "",
+                      client_id: intune.env.client_id || intune.client_id || "",
+                      sign_in: intune.env.sign_in || intune.sign_in };
       } catch (e) {
         Alpine.store("toast").error(e.message);
       }
@@ -159,12 +176,20 @@ document.addEventListener("alpine:init", () => {
     async save() {
       this.saving = true;
       try {
+        // Keep the stored value of anything the environment overrides (its field is read-only).
+        const stored = this.data.intune;
         this.data = await api.put("/api/settings", {
           identifier_prefix: this.form.identifier_prefix,
           signing: { identity: this.form.identity || null, sign_by_default: this.form.sign_by_default },
+          intune: {
+            tenant_id: this.fromEnv("tenant_id") ? stored.tenant_id : this.form.tenant_id,
+            client_id: this.fromEnv("client_id") ? stored.client_id : this.form.client_id,
+            sign_in: this.fromEnv("sign_in") ? stored.sign_in : this.form.sign_in,
+          },
         });
         this.visible = false;
         Alpine.store("toast").show("Settings saved", "ok");
+        await Alpine.store("auth").refresh();   // the Intune connection may have changed
       } catch (e) {
         Alpine.store("toast").error(e.message);
       } finally {
@@ -179,7 +204,8 @@ document.addEventListener("alpine:init", () => {
     lines: [],           // {ts, text, level}
     tasks: [],           // progress bars: {stage, done, total, started, finished}
     stages: [],          // workflow steps: {name, status, message}
-    deviceCode: null,
+    deviceCode: null,    // device code sign-in waiting: {user_code, verification_uri, ...}
+    browserSignin: null, // browser sign-in waiting: {timeout, redirect_uri}
     recent: [],
     _es: null,
     maxLines: 3000,
@@ -187,17 +213,20 @@ document.addEventListener("alpine:init", () => {
     follow(job) {
       if (this.job && this.job.id === job.id && this._es) return;
       if (this._es) this._es.close();
-      Object.assign(this, { job: { ...job }, lines: [], tasks: [], stages: [], deviceCode: null });
+      Object.assign(this, { job: { ...job }, lines: [], tasks: [], stages: [], deviceCode: null, browserSignin: null });
       this._es = api.followJob(job.id, {
         log: (e) => this._line(e.message, e.level, e.ts),
         progress: (e) => this._progress(e),
         stage: (e) => this._stage(e),
         status: (e) => this._status(e),
-        device_code: (e) => { this.deviceCode = e; },
+        device_code: (e) => { this.deviceCode = e; this.browserSignin = null; },
+        browser_signin: (e) => { this.browserSignin = e; this.deviceCode = null; },
+        signin_end: () => { this.deviceCode = null; this.browserSignin = null; },
         build_result: (e) => this._line(`built ${e.pkg} (${fmt.bytes(e.size)})${e.passthrough ? ", vendor pkg passed through" : ""}`),
         end: () => {
           this._es = null;
           this.deviceCode = null;
+          this.browserSignin = null;
           this.loadRecent();
           emit("job-finished", this.job);
           if (this.job.kind === "signin") Alpine.store("auth").refresh();

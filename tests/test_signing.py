@@ -57,6 +57,42 @@ class ConfigFileTest(unittest.TestCase):
             self.assertEqual(loaded.signing.identity, GLOBAL_ID)
             self.assertTrue(loaded.signing.sign_by_default)
 
+    def test_intune_section(self):
+        from macpackager.config import IntuneSettings, resolve_intune, validate_intune
+        client = "11111111-2222-3333-4444-555555555555"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.yaml"
+            c = cfg(True)
+            save_config(c, path)
+            self.assertNotIn("intune", path.read_text())            # nothing set: no empty section
+            c.intune = IntuneSettings("contoso.onmicrosoft.com", client, "device_code")
+            save_config(c, path)
+            loaded = load_config(path)
+            self.assertEqual(loaded.intune, c.intune)
+            self.assertEqual(loaded.signing.identity, GLOBAL_ID)    # the rest is kept
+            self.assertNotIn("secret", path.read_text().lower())
+
+        conn = resolve_intune(loaded, env={})
+        self.assertEqual((conn.tenant_id, conn.client_id, conn.sign_in, conn.client_secret, conn.configured),
+                         ("contoso.onmicrosoft.com", client, "device_code", None, True))
+        self.assertEqual(conn.env, {"tenant_id": False, "client_id": False, "sign_in": False})
+        conn = resolve_intune(loaded, env={"MACPKG_TENANT_ID": "fabrikam.com", "MACPKG_CLIENT_SECRET": "x",
+                                           "MACPKG_SIGN_IN": " browser "})
+        self.assertEqual((conn.tenant_id, conn.client_id, conn.sign_in, conn.client_secret),
+                         ("fabrikam.com", client, "browser", "x"))
+        self.assertEqual(conn.env, {"tenant_id": True, "client_id": False, "sign_in": True})
+        empty = resolve_intune(Config(), env={"MACPKG_TENANT_ID": ""})
+        self.assertEqual((empty.configured, empty.sign_in), (False, "browser"))
+        with self.assertRaises(PackagingError):
+            resolve_intune(Config(intune=IntuneSettings(sign_in="popup")), env={})
+
+        validate_intune(IntuneSettings())                           # all optional
+        validate_intune(IntuneSettings("11111111-2222-3333-4444-555555555555", client, "browser"))
+        for bad in (IntuneSettings(tenant_id="https://contoso.com/x"), IntuneSettings(client_id="my-app"),
+                    IntuneSettings(sign_in="popup")):
+            with self.assertRaises(PackagingError):
+                validate_intune(bad)
+
 
 class RecipeTest(unittest.TestCase):
     def _recipe(self, body: str):
