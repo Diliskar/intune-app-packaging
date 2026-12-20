@@ -9,10 +9,9 @@ variables into the config file and the Settings dialog, and added browser sign-i
 A follow-up on the same day added the projects folder setting (config file, CLI and
 Settings), so the projects can live in a synced SharePoint/OneDrive folder.
 Session 4 built M5 (polish): the group check before publishing, error states, and the
-payload tree. Sessions 1–3 are on `main` and pushed; session 4 was written on the branch
-`feature/m5-polish` (check `git log` / `git status` for whether it has been committed and
-merged since). M5 is confirmed in the browser and with one real publish. **Next: phase 2**
-(a few tenant checks are still open, TESTING.md sections 11 and 12).
+payload tree. Everything is on `main` and pushed. M5 is confirmed in the browser (headless
+Chrome) and with two real publishes to the test tenant. **Next: phase 2** (a few checks are
+still open, TESTING.md sections 11 and 12).
 
 ## What this is
 
@@ -59,7 +58,8 @@ Confirmed live in the test tenant:
   **read-only against the tenant** with the cached sign-in: `/groups/{id}` and
   `/groups/{id}/transitiveMembers?$select=id&$top=999` answer as `intune/groups.py` expects
   (one group there has a `membershipRule` without being dynamic, so `groupTypes` must stay
-  part of the test). The user has not looked at M5 themselves yet.
+  part of the test). The user has not looked at M5 themselves yet (they could not test at
+the time and asked Claude to).
 
 - Session 4, real tenant: **Rectangle published from the web UI with Force upload** (real
   server and sign-in, driven in headless Chrome): group check, build, upload, content
@@ -76,11 +76,13 @@ Not yet verified:
 - Detection for a pkg without any `.app` (falls back to the pkg identifier).
 - Signing with a real Developer ID Installer certificate. None was available; the
   logic is tested, the actual `productbuild --sign` call is not.
-- `available` and `uninstall` assignment intents.
+- The `uninstall` intent, and an `available` app actually showing up in Company Portal for a
+  user (that Intune accepts the assignments is confirmed).
+- Projects in a real synced OneDrive/SharePoint folder (OneDrive isn't installed on this Mac).
 
 **Phase 1b (web UI): M0–M5 done. M0–M4 were confirmed by the user in the browser against
-the test tenant; M5 by Claude in headless Chrome, including one publish to the tenant.** Plan, decisions and milestones: `PLAN.md`
-section 5.
+the test tenant; M5 by Claude in headless Chrome, including two publishes to the tenant.**
+Plan, decisions and milestones: `PLAN.md` section 5.
 
 ## Environment
 
@@ -233,9 +235,9 @@ logic in the API layer.
 
 ## Start of the next session
 
-1. Sessions 1–3 are on `main`, pushed to `origin` (the old `feature/web-ui` branch is fully
-   merged and can be deleted). Each later piece of work used a short-lived feature branch,
-   merged into `main` and pushed at the user's request; session 4 is `feature/m5-polish`.
+1. All work is on `main`, pushed to `origin`. Each piece of work used a short-lived feature
+   branch, merged into `main` and pushed at the user's request. The local branches
+   `feature/web-ui` and `feature/m5-polish` are fully merged and can be deleted.
 2. `uv sync`, then `uv run python -m unittest discover -s tests` (137 tests, ~10 s).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
@@ -302,7 +304,7 @@ FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholde
   Unit-tested (API, and the store in jsc) and tried over HTTP against a running server;
   **not** clicked through in a browser and **not** tried with a real synced folder.
 
-- **M5 (session 4, API_VERSION 8), built but not yet confirmed in a browser:**
+- **M5 (session 4, API_VERSION 8), confirmed in headless Chrome and the tenant (see Status):**
   - *Group check.* `intune/groups.py`; `POST /api/groups/check` (silent token). The view
     (`macos.js`: `checkRows`, `assignSig`, `runGroupCheck`) checks the assignments on screen,
     debounced, not while a group field has the focus, and only shows results while the
@@ -374,8 +376,9 @@ Loose ends:
 - Starlette warns that `httpx` is deprecated for its TestClient (suggests `httpx2`). It
   still works; the user decided to keep `httpx` for now.
 - Test tenant cleanup: the wizard-created `rectangle-test` app (`3469b2e9-…`) and
-  `projects/rectangle-test`. Rectangle itself is on 2.0.5 (the user can switch the
-  source back to 2.0.6 and publish).
+  `projects/rectangle-test` from session 2 are still there (left alone in session 4).
+  Rectangle itself is on 2.0.5, content version 6 (the user can switch the source back to
+  2.0.6 and publish). Session 4's own throwaway app was deleted again.
 
 ## Later (phase 2+)
 

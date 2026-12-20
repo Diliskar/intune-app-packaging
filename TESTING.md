@@ -147,8 +147,8 @@ Session 2 checked all of these in the test tenant, except the three sign-in item
 - [ ] **+ New package**: Choose… a DMG and drop a .pkg → detected values + icon → Create →
       editor opens on Payload → Publish creates a new app, appId lands in the recipe.
 - [ ] Settings: the identifier prefix placeholder shows the prefix of existing projects.
-- [ ] Projects folder (added after session 3, not yet tried in a browser or with a real
-      OneDrive/SharePoint folder): **Settings → Projects folder → Choose…** opens the folder
+- [ ] Projects folder (added after session 3; the dialog and the switch were tried in headless
+      Chrome in session 4, see below; a real OneDrive/SharePoint folder is still open): **Settings → Projects folder → Choose…** opens the folder
       picker above the dialog; Escape closes only the picker. Pick a synced folder → Save →
       the project list reloads from it without a restart and the wizard creates new
       projects there. With unsaved edits open, Save asks before discarding them. A folder
