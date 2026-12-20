@@ -20,6 +20,10 @@ from .graph import GraphClient, GraphError
 CAST = "microsoft.graph.macOSPkgApp"
 
 
+class AppUnavailable(PackagingError):
+    """The app id names nothing in Intune that can be updated as a macOS PKG app."""
+
+
 def _b64file(path: Path) -> str:
     return base64.b64encode(path.read_bytes()).decode()
 
@@ -133,11 +137,11 @@ def get_app(graph: GraphClient, app_id: str) -> dict:
         app = graph.get(f"{APPS}/{app_id}")
     except GraphError as exc:
         if exc.status == 404:
-            raise PackagingError(f"no app with the id {app_id} in Intune") from exc
+            raise AppUnavailable(f"no app with the id {app_id} in Intune") from exc
         raise
     kind = str(app.get("@odata.type", "")).rsplit(".", 1)[-1]
     if kind != CAST.rsplit(".", 1)[-1]:
-        raise PackagingError(f"'{app.get('displayName')}' is a {kind or 'different kind of app'}, not a macOS app "
+        raise AppUnavailable(f"'{app.get('displayName')}' is a {kind or 'different kind of app'}, not a macOS app "
                              "(PKG): only macOSPkgApp can be imported and updated")
     app["assignments"] = graph.get_all(f"{APPS}/{app_id}/assignments")
     return app

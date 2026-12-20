@@ -412,6 +412,19 @@ api.post = async (url, body) => {{
 }};
 stores.console.follow = (job) => followed.push(job.id);
 stores.auth.signedIn = true;
+// GET .../plan: what the Publish preview shows
+const plan = (over) => ({{ action: "metadata", reason: "the package is unchanged since the last upload", app_id: "a1",
+  display_name: "Demo", installer: "a.pkg", installer_missing: false, version_in_intune: "1.0", version_new: null,
+  compared: true, compare_note: "", live: null, metadata: [], assignment_mode: "replace", assignments: [],
+  errors: [], warnings: [], signed_in: true, uploads: false, portal_url: "https://intune/a1", ...over }});
+let planAnswer = plan({{}});
+const planCalls = [], otherGet = api.get;
+api.get = async (url) => {{
+  if (!url.includes("/plan?")) return otherGet(url);
+  planCalls.push(url);
+  if (planAnswer instanceof Error) throw planAnswer;
+  return JSON.parse(JSON.stringify(planAnswer));
+}};
 const view = macosView();
 view.selected = "demo";
 view.detail = JSON.parse(JSON.stringify(server));
@@ -419,6 +432,7 @@ const result = (over) => ({{ level: "ok", message: "", group_id: null, display_n
 const checks = () => posts.filter((p) => p[0] === "/api/groups/check");
 const published = () => posts.filter((p) => p[0].endsWith("/publish")).length;
 const toasts = () => stores.toast.items.map((t) => [t.kind, t.message]);
+const settle = async () => {{ for (let i = 0; i < 50; i++) await null; }};
 (async () => {{
 {body}
 }})().then((r) => print(JSON.stringify(r)), (e) => print(JSON.stringify({{ threw: String(e) + (e.stack || "") }})));
@@ -427,51 +441,83 @@ const toasts = () => stores.toast.items.map((t) => [t.kind, t.message]);
         self.assertNotIn("threw", r if isinstance(r, dict) else {}, r)
         return r
 
-    def test_publish_shows_warnings_before_it_starts(self):
+    def test_publish_opens_a_preview_and_starts_from_there(self):
         r = self.run_js("""
-  checkResult = [result({ level: "warning", message: "'Mac - Devices' holds devices only.", group_id: "10000000-0000-0000-0000-000000000000",
-                          display_name: "Mac - Devices", kind: "device", summary: "3 devices" }), result({ kind: "device" })];
-  confirmAnswer = false;
+  planAnswer = plan({ action: "upload", uploads: true, reason: "Force upload is on", version_new: "1.1",
+                      warnings: ["'Mac - Devices' holds devices only."],
+                      assignments: [{ change: "add", intent: "available", target: "10000000-0000-0000-0000-000000000000", name: "Mac - Devices", exclude: false },
+                                    { change: "remove", intent: "required", target: "allUsers", name: "All users", exclude: false }] });
+  view.forceUpload = true;
+  view.sign = "off";
   await view.publish();
-  const refused = published();
-  confirmAnswer = true;
+  const shown = { headline: view.planHeadline, button: view.planButton, head: view.planAssignHead, warnings: view.planView.warnings,
+                  changes: view.planView.assignments.map((a) => [view.planChange(a.change).label, view.planTarget(a)]),
+                  busy: view.preflighting, started: published() };
+  view.planView = null;                         // Cancel
+  const cancelled = published();
   await view.publish();
-  return { sent: checks()[0][1], confirms, refused, published: published(), followed, busy: view.preflighting,
-           name: view.groupLabel("10000000-0000-0000-0000-000000000000"),
-           shown: [view.checkMessage(0), view.checkClass(0), view.checkSummary(0), view.checkMessage(1)] };
+  view.forceUpload = false;                     // what was previewed is what is published
+  await view.confirmPublish();
+  return { shown, cancelled, planCalls, published: posts.filter((p) => p[0].endsWith("/publish")), followed, open: view.planView };
 """)
-        self.assertEqual(r["sent"], {"assignments": [
-            {"intent": "available", "group": "10000000-0000-0000-0000-000000000000", "exclude": False},
-            {"intent": "required", "group": "allDevices", "exclude": False}]})
-        self.assertIn("Warning:\n• 'Mac - Devices' holds devices only.", r["confirms"][0])
-        self.assertTrue(r["confirms"][0].endswith("Publish anyway?"))
-        self.assertEqual((r["refused"], r["published"], r["followed"], r["busy"]), (0, 1, ["job1"], False))
-        self.assertEqual(r["name"], "Mac - Devices")
-        self.assertEqual(r["shown"], ["'Mac - Devices' holds devices only.", "warn-text", "", ""])
+        self.assertEqual(r["shown"], {
+            "headline": "A new package is built and uploaded to “Demo” in Intune.", "button": "Upload and publish",
+            "head": "Publish replaces the app's assignments with the recipe's list:",
+            "warnings": ["'Mac - Devices' holds devices only."],
+            "changes": [["new", "Mac - Devices"], ["removed", "All users"]], "busy": False, "started": 0})
+        self.assertEqual(r["cancelled"], 0)
+        self.assertEqual(r["planCalls"], ["/api/macos/projects/demo/plan?force_upload=true&sign=false"] * 2)
+        self.assertEqual(r["published"], [["/api/macos/projects/demo/publish", {"sign": False, "force_upload": True}]])
+        self.assertEqual((r["followed"], r["open"]), (["job1"], None))
 
-    def test_publish_is_refused_while_a_group_does_not_resolve(self):
+    def test_publish_is_refused_while_the_preview_has_errors(self):
         r = self.run_js("""
-  checkResult = [result({ level: "error", message: "no group is named 'Nobody' in Entra ID" }), result({})];
+  planAnswer = plan({ errors: ["no group is named 'Nobody' in Entra ID"] });
   await view.publish();
-  return { confirms, published: published(), toasts: toasts(), cls: view.checkClass(0) };
+  await view.confirmPublish();
+  const refused = { published: published(), open: !!view.planView, calls: [...planCalls] };
+  planAnswer = new Error("recipe has no 'intune' section");
+  view.planView = null;
+  await view.publish();
+  return { refused, open: view.planView, toasts: toasts(), busy: view.preflighting };
 """)
-        self.assertEqual((r["confirms"], r["published"], r["cls"]), ([], 0, "err-text"))
-        self.assertEqual(r["toasts"][0][0], "err")
-        self.assertIn("no group is named 'Nobody'", r["toasts"][0][1])
+        self.assertEqual(r["refused"], {"published": 0, "open": True, "calls": ["/api/macos/projects/demo/plan?force_upload=false"]})
+        self.assertEqual((r["open"], r["busy"]), (None, False))
+        self.assertEqual(r["toasts"], [["err", "Publish can't be prepared: recipe has no 'intune' section"]])
 
-    def test_publish_goes_ahead_when_the_check_is_not_possible(self):
+    def test_preview_without_a_sign_in(self):
         r = self.run_js("""
-  stores.auth.signedIn = false;                 // the job signs in and checks then
+  let signIns = 0, expired = 0;
+  stores.auth.signIn = () => { signIns++; };
+  stores.auth.expired = () => { expired++; };
+  view.loadLive = () => {};
+  planAnswer = plan({ signed_in: false, compared: false, compare_note: "not signed in", assignment_mode: "unknown",
+                      assignments: [{ change: null, intent: "required", target: "allDevices", name: "All devices", exclude: false }] });
+  stores.auth.signedIn = false;
   await view.publish();
-  const signedOut = { checks: checks().length, published: published() };
+  const first = { head: view.planAssignHead, change: view.planChange(null), expired };
+  view.planSignIn();                            // "Sign in to compare": the preview comes back by itself
+  const waiting = { open: view.planView, signIns, calls: planCalls.length };
+  planAnswer = plan({ assignment_mode: "untouched" });
   stores.auth.signedIn = true;
-  checkResult = new Error("network");
+  view.onAuthChanged(true);
+  await settle();
+  const back = { open: !!view.planView, calls: planCalls.length, head: view.planAssignHead, button: view.planButton };
+  view.planView = null;
+  view.onAuthChanged(true);                     // any later sign-in: nothing opens
+  await settle();
+  // the page still shows an account, but the server could not read Intune: the session has ended
+  planAnswer = plan({ signed_in: false, compared: false });
   await view.publish();
-  return { signedOut, checks: checks().length, published: published(), error: view.groupCheck.error,
-           plain: confirms.every((c) => c.endsWith("Continue?")) };
+  await view.confirmPublish();                  // still possible: the job asks for the sign-in itself
+  return { first, waiting, back, later: planCalls.length, expired, published: published() };
 """)
-        self.assertEqual(r, {"signedOut": {"checks": 0, "published": 1}, "checks": 1, "published": 2,
-                             "error": "network", "plain": True})
+        self.assertEqual(r["first"], {"head": "Publish replaces whatever assignments the app has in Intune with these:",
+                                      "change": None, "expired": 0})
+        self.assertEqual(r["waiting"], {"open": None, "signIns": 1, "calls": 1})
+        self.assertEqual(r["back"], {"open": True, "calls": 2, "button": "Publish",
+                                     "head": "The recipe has no assignments, so Publish leaves the app's assignments in Intune as they are."})
+        self.assertEqual((r["later"], r["expired"], r["published"]), (3, 1, 1))
 
     def test_results_belong_to_the_list_they_were_made_for(self):
         r = self.run_js("""
@@ -645,19 +691,6 @@ class ImportViewTest(unittest.TestCase):
         self.assertEqual((r["during"], r["cancelled"]), (True, None))
         self.assertEqual(r["failed"], {"error": "Graph is throttling", "loading": False, "loaded": False})
         self.assertEqual((r["wizard"], r["apps"]), (None, 2))
-
-    def test_first_publish_repeats_what_was_not_taken_over(self):
-        r = self.run_js("""
-  view.detail.app_id = "a1";
-  view.detail.import_warnings = ["the required assignment to 'Mac - Pilot' uses an assignment filter (include)."];
-  checkResult = [result({}), result({})];
-  confirmAnswer = false;
-  await view.publish();
-  return { confirms, published: published() };
-""")
-        self.assertIn("Warning:\n• Imported from Intune: the required assignment to 'Mac - Pilot' uses an assignment filter", r["confirms"][0])
-        self.assertTrue(r["confirms"][0].endswith("Publish anyway?"))
-        self.assertEqual(r["published"], 0)
 
 
 NETWORK_STUBS = """

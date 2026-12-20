@@ -74,7 +74,7 @@ def save_state(project: Project, **values) -> None:
 
 
 def save_import(project: Project, app_id: str, content_version: Optional[str], version: Optional[str],
-                pkg: Optional[str], warnings: Optional[list] = None) -> None:
+                pkg: Optional[str], warnings: Optional[list] = None, bundle_id: Optional[str] = None) -> None:
     """The project was made from an app that is already in Intune (importer.py).
 
     Its package counts as uploaded, so a publish without the installer still updates metadata
@@ -83,6 +83,7 @@ def save_import(project: Project, app_id: str, content_version: Optional[str], v
     this project) stays unset; `warnings` are what the recipe could not take over.
     """
     state = {"app_id": app_id, "content_version": content_version, "version": version, "pkg": pkg,
+             "bundle_id": bundle_id,
              "imported": {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                           "warnings": list(warnings or [])}}
     (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")

@@ -65,8 +65,20 @@ def describe_contents(src: SourceInfo) -> dict:
     outer = [b for b in src.bundles
              if not any(b.install_path.rstrip("/").startswith(p + "/") for p in paths)]
     return {"kind": src.kind, "inner": src.path.name, "pkg_identifier": src.pkg_identifier,
+            "pkg_version": src.pkg_version,
             "items": [{"path": b.install_path.rstrip("/"), "bundle_id": b.bundle_id, "version": b.version}
                       for b in outer]}
+
+
+def contents_primary(contents: Optional[dict]) -> tuple:
+    """(bundle id, version) a build of an installer with these contents would be detected by:
+    its first app, else the pkg's own identifier and version. (None, None) if unknown."""
+    if not contents:
+        return None, None
+    for item in contents.get("items") or []:
+        if str(item.get("path", "")).endswith(".app"):
+            return item.get("bundle_id") or None, str(item["version"]) if item.get("version") else None
+    return contents.get("pkg_identifier") or None, str(contents["pkg_version"]) if contents.get("pkg_version") else None
 
 
 # --------------------------------------------------------------------- .app

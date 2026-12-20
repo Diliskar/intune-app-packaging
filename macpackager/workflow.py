@@ -169,8 +169,10 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
                              "under intune: manually")
 
     def on_uploaded(app_id: str, cv_id: str) -> None:
+        # bundle_id: what Intune detects the package by (see intune.macos.detection_body)
         save_state(project, app_id=app_id, fingerprint=fingerprint, version=result.version,
-                   content_version=cv_id, pkg=result.pkg_path.name)
+                   content_version=cv_id, pkg=result.pkg_path.name,
+                   bundle_id=result.primary_bundle.bundle_id if result.primary_bundle else result.pkg_identifier)
         saved["uploaded"] = app_id
 
     reporter.stage("publish", "start")

@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api")
 # Bump when the API changes in a way the frontend depends on. The page compares it with
 # its own EXPECTED_API_VERSION: static files are re-read on every request, Python code
 # only on restart, so after an update the page can be newer than the running server.
-API_VERSION = 9
+API_VERSION = 10
 
 PLATFORMS = [
     {"id": "macos", "label": "macOS", "enabled": True},

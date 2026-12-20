@@ -88,7 +88,7 @@ intune:
         self.assertEqual(res.version, "1.2.3")
         self.assertEqual(res.bundles[0].bundle_id, "com.example.demo")
         self.assertEqual(res.bundles[0].install_path, "/Applications/Demo.app")
-        self.assertEqual(res.contents, {"kind": "app", "inner": "Demo.app", "pkg_identifier": None, "items": [
+        self.assertEqual(res.contents, {"kind": "app", "inner": "Demo.app", "pkg_identifier": None, "pkg_version": None, "items": [
             {"path": "/Applications/Demo.app", "bundle_id": "com.example.demo", "version": "1.2.3"}]})
 
         x = expand(res.pkg_path, self.tmp / "x")

@@ -7,7 +7,9 @@ usage: serve_fake.py <projects dir> <port> <token>      (run with HOME set to a 
 - Groups "Mac - Devices", "Mac - Users", "Mac - Everything", "Mac - Empty",
   "Mac - Dynamic devices", "Mac - Pilot users" exist; publishing "works" without a tenant.
 - Intune holds three apps for "Import from Intune": Firefox (icon, both scripts, three
-  assignments, one of them with a filter), Slack (bare) and Zoom (never uploaded).
+  assignments, one of them with a filter), Slack (bare) and Zoom (never uploaded). What a
+  publish sends is kept for as long as the server runs, so the Publish preview has something
+  to compare with. An app id that starts with "dead" is an app that was deleted in Intune.
 - SLOW=<seconds> per uploaded block (to catch a publish in the act), SOURCE=config to make
   the projects folder follow Settings.
 """
@@ -127,22 +129,37 @@ class Graph:
             gid = path.split("/")[2].split("?")[0]
             if gid not in NAMES: raise self._err(404)
             return self._group(NAMES[gid])
-        if path.rsplit("/", 1)[-1] in APPS:
-            return {k: v for k, v in APPS[path.rsplit("/", 1)[-1]].items() if k != "assignments"}
-        return {"id": path.rsplit("/", 1)[-1], "displayName": "Demo", "primaryBundleVersion": "1.0", "publishingState": "published",
-                "fileName": "Demo.pkg", "lastModifiedDateTime": "2026-12-20T18:00:00Z"}
+        app_id = path.rsplit("/", 1)[-1]
+        if app_id.startswith("dead"): raise self._err(404)          # an app that was deleted in Intune
+        return {k: v for k, v in self._app(app_id).items() if k != "assignments"}
+    def _app(self, app_id):
+        """The app with that id. One this run does not know (a project from an earlier run) is made up."""
+        if app_id not in APPS:
+            APPS[app_id] = {**_app("0", "Demo", "Example", "com.example.demo", "1.0"), "id": app_id}
+        return APPS[app_id]
     def get_all(self, path):
-        if path.endswith("/assignments"): return list(APPS[path.split("/")[-2]]["assignments"])
+        if path.endswith("/assignments"): return list(self._app(path.split("/")[-2])["assignments"])
         time.sleep(float(os.environ.get("SLOW_LIST", "0")))
         return [{**a, "largeIcon": None} for a in APPS.values()]       # as Graph does in a list
+    # What a publish sends is kept, so the next preview compares with it.
     def post(self, path, body):
         if path.endswith("/getByIds"): return {"value": [{"id": i, "displayName": NAMES[i]} for i in body["ids"] if i in NAMES]}
         if path.endswith("/files"): Graph.committed = False; return {"id": "f1"}
         if path.endswith("/commit"): Graph.committed = True
-        if path.endswith("/contentVersions"): return {"id": "1"}
-        if path.endswith("/deviceAppManagement/mobileApps"): return {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
+        if path.endswith("/contentVersions"):
+            return {"id": str(int(self._app(path.split("/")[-3]).get("committedContentVersion") or 0) + 1)}
+        if path.endswith("/deviceAppManagement/mobileApps"):
+            app_id = f"{len(APPS):08d}-bbbb-cccc-dddd-eeeeeeeeeeee"
+            APPS[app_id] = {**_app("0", "New", "", "", "", committedContentVersion=None), **body, "id": app_id}
+            return {"id": app_id}
+        if path.endswith("/assign"):
+            self._app(path.split("/")[-2])["assignments"] = [
+                {"intent": a["intent"], "target": {**a["target"], "deviceAndAppManagementAssignmentFilterId": None,
+                                                   "deviceAndAppManagementAssignmentFilterType": "none"}}
+                for a in body["mobileAppAssignments"]]
         return None
-    def patch(self, path, body): return None
+    def patch(self, path, body):
+        self._app(path.rsplit("/", 1)[-1]).update({**body, "lastModifiedDateTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
 
 
 def slow_put(*a, **k):

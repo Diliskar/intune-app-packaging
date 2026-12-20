@@ -23,6 +23,8 @@ function macosView() {
     // made for: results are only shown while the list on screen is still that one.
     groupCheck: { sig: null, byIndex: {}, error: null },
     preflighting: false,
+    planView: null,       // the open Publish preview: the plan from the server, plus `options`
+    _planAfterSignIn: false,
     _checkTimer: null,
     script: null,         // {title, content} for the script viewer
     showYaml: false,
@@ -66,7 +68,7 @@ function macosView() {
       const first = this.projects.find((p) => p.name === saved) || this.projects[0];
       if (first) await this.open(first.name);
       bus.addEventListener("job-finished", (ev) => this.onJobFinished(ev.detail));
-      bus.addEventListener("auth-changed", () => { this.loadLive(); if (this.importer?.step === "apps") this.importLoadApps(); });
+      bus.addEventListener("auth-changed", (ev) => this.onAuthChanged(ev.detail));
       bus.addEventListener("projects-dir-changed", () => this.onProjectsDirChanged());
       // Back after an interruption: what is on screen may be stale (an open edit is left alone).
       bus.addEventListener("server-back", () => { this.loadProjects(); if (!this.editing) this.loadDetail(); });
@@ -77,6 +79,15 @@ function macosView() {
     },
 
     status(s) { return MACOS_STATUS[s] || { label: s, cls: "" }; },
+
+    onAuthChanged(signedIn) {
+      this.loadLive();
+      if (this.importer?.step === "apps") this.importLoadApps();
+      // "Sign in to compare" in the Publish preview: now there is something to compare with.
+      const again = this._planAfterSignIn;
+      this._planAfterSignIn = false;
+      if (again && signedIn && this.detail && !this.flow && !this.editing) this.publish();
+    },
 
     // Settings switched to another projects folder: nothing on screen belongs to it.
     async onProjectsDirChanged() {
@@ -239,33 +250,72 @@ function macosView() {
     async build() {
       await this.startJob("build", { sign: this.signValue() });
     },
+    // Publish opens a preview first: what happens to the package, the app details and the
+    // assignments in Intune (GET .../plan, which changes nothing). The job starts from there.
     async publish() {
-      const d = this.detail;
-      // Signed in: look at the groups first, so a problem shows before anything is built or
-      // uploaded. Signed out, the publish job does the same check right after its sign-in.
-      let warnings = [];
+      const name = this.selected, options = { sign: this.signValue(), force_upload: this.forceUpload };
       this.preflighting = true;
       try {
-        const results = (await this.runGroupCheck()) || [];
-        const errors = [...new Set(results.filter((r) => r.level === "error").map((r) => r.message))];
-        if (errors.length) {
-          Alpine.store("toast").error(`Can't publish, fix the assignments first: ${errors.join(" · ")}`);
-          return;
-        }
-        warnings = [...new Set(results.filter((r) => r.level === "warning").map((r) => r.message))];
-        // The first publish of an imported project: what the recipe could not take over.
-        warnings = [...(d.import_warnings || []).map((w) => `Imported from Intune: ${w}`), ...warnings];
+        const q = `force_upload=${options.force_upload}` + (options.sign === null ? "" : `&sign=${options.sign}`);
+        const plan = await api.get(`/api/macos/projects/${encodeURIComponent(name)}/plan?${q}`);
+        if (this.selected !== name || this.flow) return;
+        this.planView = { ...plan, options };
+        // Intune could not be read although the page shows an account: the session has ended.
+        if (!plan.signed_in && Alpine.store("auth").signedIn) Alpine.store("auth").expired();
+      } catch (e) {
+        if (e.code !== "offline" && e.code !== "session_locked") Alpine.store("toast").error(`Publish can't be prepared: ${e.message}`);
       } finally {
         this.preflighting = false;
       }
-      const target = d.app_id ? `update "${this.intuneCfg.displayName || d.name}" in Intune` : "create a NEW app in Intune";
-      const n = this.assignments.length;
-      const msg = `This will ${target}` +
-        (n ? ` and REPLACE its assignments with the ${n} from the recipe.` : ".") +
-        (warnings.length ? `\n\nWarning:\n${warnings.map((w) => `• ${w}`).join("\n")}` : "") +
-        `\n\n${warnings.length ? "Publish anyway?" : "Continue?"}`;
-      if (!confirm(msg)) return;
-      await this.startJob("publish", { sign: this.signValue(), force_upload: this.forceUpload });
+    },
+    async confirmPublish() {
+      const plan = this.planView;
+      if (!plan || plan.errors.length > 0) return;
+      this.planView = null;
+      await this.startJob("publish", plan.options);
+    },
+    // Signed out, the preview has nothing to compare with: sign in, then it opens again by itself.
+    planSignIn() {
+      this.planView = null;
+      this._planAfterSignIn = true;
+      Alpine.store("auth").signIn();
+    },
+    // The plan in words (the template only places them).
+    get planHeadline() {
+      const p = this.planView;
+      if (!p) return "";
+      if (p.action === "create") return "A new app is created in Intune.";
+      if (p.action === "upload") return `A new package is built and uploaded to “${p.display_name}” in Intune.`;
+      return `App details and assignments of “${p.display_name}” are updated. The package in Intune stays as it is.`;
+    },
+    get planButton() {
+      return { create: "Create the app", upload: "Upload and publish", metadata: "Publish" }[this.planView?.action] || "Publish";
+    },
+    get planAssignHead() {
+      const p = this.planView;
+      if (!p) return "";
+      const n = p.assignments.length;
+      return {
+        new: "The new app gets these assignments:",
+        replace: "Publish replaces the app's assignments with the recipe's list:",
+        unknown: "Publish replaces whatever assignments the app has in Intune with these:",
+        untouched: n ? "The recipe has no assignments, so Publish leaves the app's as they are in Intune:"
+          : "The recipe has no assignments, so Publish leaves the app's assignments in Intune as they are.",
+        none: p.app_id ? "None, in the recipe and in Intune: the app is not deployed to anyone."
+          : "None: the new app is not deployed to anyone yet.",
+      }[p.assignment_mode] || "";
+    },
+    planChange(change) {
+      return { add: { label: "new", cls: "ok" }, remove: { label: "removed", cls: "err" }, change: { label: "changes", cls: "warn" },
+               keep: { label: "stays", cls: "" }, stay: { label: "stays", cls: "" } }[change] || null;
+    },
+    planTarget(a) { return a.name || a.target; },
+    // Warnings that no assignment row already carries.
+    get planNotes() {
+      const p = this.planView;
+      if (!p) return [];
+      const said = new Set(p.assignments.map((a) => a.message).filter(Boolean));
+      return p.warnings.filter((w) => !said.has(w));
     },
     async startJob(kind, body) {
       try {

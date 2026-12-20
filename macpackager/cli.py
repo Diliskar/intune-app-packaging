@@ -3,7 +3,7 @@
   macpackager inspect <source>               show what's in a dmg/app/pkg
   macpackager init <source> <project-dir>    scaffold a project (recipe.yaml)
   macpackager build <project> [-o dist]      build the pkg
-  macpackager publish <project> [-o dist]    build + upload + assign in Intune
+  macpackager publish <project> [-o dist]    build + upload + assign in Intune (--dry-run: only say what would change)
   macpackager upload <project> <pkg>         upload an already built pkg
   macpackager apps                           list macOS PKG apps in Intune
   macpackager import <app> <project-dir>     make a project from an app that is in Intune
@@ -85,6 +85,14 @@ def cmd_build(args) -> BuildResult:
 
 def cmd_publish(args) -> None:
     project = load_project(Path(args.project))
+    if getattr(args, "dry_run", False):
+        from .plan import publish_plan, render
+        plan = publish_plan(project, _graph(), sign=args.sign, force_upload=args.force_upload)
+        print("\n".join(render(plan)))
+        print("nothing was changed (--dry-run)")
+        if plan.errors:
+            raise PackagingError("publish would fail")
+        return
     res = workflow.publish_project(
         project, _graph(), CliReporter(), sign=args.sign, force_upload=args.force_upload,
         out_dir=Path(args.output) if args.output else None, keep_workdir=args.keep_workdir,
@@ -275,6 +283,8 @@ def main(argv=None) -> int:
         if name == "publish":
             s.add_argument("--force-upload", action="store_true",
                            help="rebuild and upload even if the package inputs are unchanged")
+            s.add_argument("--dry-run", action="store_true",
+                           help="show what would change in Intune (package, app details, assignments) and stop")
         s.set_defaults(func=func)
 
     s = sub.add_parser("upload", help="upload an already built pkg using a project's Intune settings")

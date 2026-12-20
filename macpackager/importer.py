@@ -91,19 +91,36 @@ def _script(app: dict, key: str, warnings: List[str]) -> Optional[bytes]:
         return None
 
 
+def parse_assignment(a: dict) -> dict:
+    """One assignment as Graph returns it, in recipe terms.
+
+    group: allDevices, allUsers or a group id; None for a target a recipe can't name.
+    filter: the type of its assignment filter (include | exclude), None without one.
+    """
+    target = a.get("target") or {}
+    kind = str(target.get("@odata.type", "")).rsplit(".", 1)[-1]
+    group, exclude = _TARGETS.get(kind, (None, False))
+    if kind in _TARGETS and group is None:
+        group = target.get("groupId")
+    filter_type = target.get("deviceAndAppManagementAssignmentFilterType")
+    has_filter = bool(target.get("deviceAndAppManagementAssignmentFilterId")) and filter_type not in (None, "none")
+    return {"intent": str(a.get("intent", "")), "group": str(group) if group else None, "exclude": exclude,
+            "kind": kind, "filter": str(filter_type) if has_filter else None}
+
+
+def target_label(group: Optional[str], names: Dict[str, str], kind: str = "", exclude: bool = False) -> str:
+    """An assignment target in words: All devices, 'Mac - Pilot', group <id>."""
+    label = {"allDevices": "All devices", "allUsers": "All users"}.get(group) or \
+        (f"'{names[group]}'" if group in names else f"group {group}" if group else f"a target of type {kind}")
+    return f"{label} (excluded)" if exclude else label
+
+
 def _assignments(app: dict, names: Dict[str, str], warnings: List[str]) -> List[Assignment]:
     kept, left_out = [], 0
     for a in app.get("assignments") or []:
-        intent = str(a.get("intent", ""))
-        target = a.get("target") or {}
-        kind = str(target.get("@odata.type", "")).rsplit(".", 1)[-1]
-        group, exclude = _TARGETS.get(kind, (None, False))
-        if kind in _TARGETS and group is None:
-            group = target.get("groupId")
-        label = {"allDevices": "All devices", "allUsers": "All users"}.get(group) or \
-            (f"'{names[group]}'" if group in names else f"group {group}" if group else f"a target of type {kind}")
-        if exclude:
-            label = f"{label} (excluded)"
+        p = parse_assignment(a)
+        intent, group = p["intent"], p["group"]
+        label = target_label(group, names, p["kind"], p["exclude"])
         if not group:
             warnings.append(f"the {intent} assignment to {label} can't be kept in a recipe")
         elif intent not in VALID_INTENTS:
@@ -112,11 +129,10 @@ def _assignments(app: dict, names: Dict[str, str], warnings: List[str]) -> List[
         elif intent == "available" and group == "allDevices":
             warnings.append("the available assignment to All devices can't be kept in a recipe")
         else:
-            filter_type = target.get("deviceAndAppManagementAssignmentFilterType")
-            if target.get("deviceAndAppManagementAssignmentFilterId") and filter_type not in (None, "none"):
-                warnings.append(f"the {intent} assignment to {label} uses an assignment filter ({filter_type}). "
+            if p["filter"]:
+                warnings.append(f"the {intent} assignment to {label} uses an assignment filter ({p['filter']}). "
                                 "Recipes don't hold filters: the next Publish sets this assignment without it")
-            kept.append(Assignment(intent=intent, target=str(group), exclude=exclude))
+            kept.append(Assignment(intent=intent, target=group, exclude=p["exclude"]))
             continue
         left_out += 1
     if left_out and kept:
@@ -275,7 +291,7 @@ def create_project(snap: AppSnapshot, project_dir: Path, *, name: str, identifie
         project = write_text_validated(recipe, _tidy(render_recipe(recipe, data), snap, ["appId", *files]))
         written.append(project_dir / STATE_FILE)
         save_import(project, snap.app_id, snap.content_version, snap.version or None, snap.file_name or None,
-                    snap.warnings)
+                    snap.warnings, bundle_id=snap.bundle_id or None)
     except BaseException:
         if made_folder:
             shutil.rmtree(project_dir, ignore_errors=True)

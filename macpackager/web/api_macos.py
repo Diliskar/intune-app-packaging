@@ -313,6 +313,27 @@ def publish_project(name: str, body: PublishIn = PublishIn(), ctx: WebContext = 
     return ctx.jobs.submit("publish", f"Publish {name}", run, project=name).summary()
 
 
+@router.get("/projects/{name}/plan")
+def publish_plan(name: str, force_upload: bool = False, sign: Optional[bool] = None,
+                 ctx: WebContext = Depends(get_ctx)):
+    """What Publish would do: package, app details and assignments against Intune. Changes nothing.
+
+    Signed out, the answer is what the project itself tells (`signed_in` false, nothing compared).
+    """
+    from ..plan import publish_plan as make_plan
+    from .auth import AuthNotConfigured, NotSignedIn
+
+    project = load_project(project_dir(ctx, name))
+    try:
+        plan = make_plan(project, ctx.auth.graph(), sign=sign, force_upload=force_upload)
+        signed_in = True
+    except (NotSignedIn, AuthNotConfigured):
+        plan = make_plan(project, None, sign=sign, force_upload=force_upload)
+        signed_in = False
+    return {**plan.to_dict(), "signed_in": signed_in, "uploads": plan.uploads,
+            "portal_url": portal_url(plan.app_id) if plan.app_id else None}
+
+
 @router.post("/projects/{name}/inspect")
 def inspect_project(name: str, ctx: WebContext = Depends(get_ctx)):
     """Open the project's installer to learn what it installs (shown in the payload tree)."""

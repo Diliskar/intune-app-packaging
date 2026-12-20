@@ -622,7 +622,8 @@
 
                 <!-- 5 Assignments -->
                 <section class="card form" x-show="tab === 'assign'">
-                  <p class="note small">Publish replaces all assignments of the app in Intune with this list.</p>
+                  <p class="note small">Publish replaces all assignments of the app in Intune with this list. An empty list is the
+                    exception: it changes nothing in Intune.</p>
                   <p class="muted small" x-show="!$store.auth.signedIn">Sign in to search groups by name. You can also type a group name or object id.</p>
                   <table class="table edit-table" x-show="draft.intune.assignments.length">
                     <thead><tr><th>Intent</th><th>Target</th><th>Exclude</th><th></th></tr></thead>
@@ -781,7 +782,9 @@
               <!-- ⑤ Assignments -->
               <div class="card">
                 <h3><span class="step">5</span> Assignments</h3>
-                <p class="muted" x-show="!assignments.length">No assignments: the app is not deployed to anyone.</p>
+                <p class="muted" x-show="!assignments.length && !detail.app_id">No assignments: the app is not deployed to anyone.</p>
+                <p class="note small" x-show="!assignments.length && detail.app_id">No assignments in the recipe: Publish leaves the app's assignments
+                  in Intune as they are. The preview that Publish opens shows them.</p>
                 <table class="table" x-show="assignments.length">
                   <thead><tr><th>Intent</th><th>Target</th><th></th></tr></thead>
                   <tbody>
@@ -797,7 +800,8 @@
                     </template>
                   </tbody>
                 </table>
-                <p class="note small">Publish replaces all assignments of the app in Intune with this list.</p>
+                <p class="note small" x-show="assignments.length > 0">Publish replaces all assignments of the app in Intune with this list.
+                  Its preview shows what changes.</p>
               </div>
 
               <!-- ⑥ Builds -->
@@ -840,6 +844,110 @@
             <span class="mono small muted" x-text="script?.path"></span>
             <button class="small" @click="script = null">Close</button></div>
           <pre class="script" x-text="script?.content"></pre>
+        </div>
+      </div>
+
+      <!-- publish preview: what Publish will do, before it does it -->
+      <div class="modal" x-show="planView" x-transition.opacity @keydown.escape.window="planView = null" @click.self="planView = null">
+        <div class="modal-box plan">
+          <div class="modal-head"><strong x-text="'Publish ' + (planView?.display_name || '')"></strong>
+            <template x-if="planView?.app_id">
+              <a class="mono small" :href="planView.portal_url" target="_blank" rel="noopener" x-text="planView.app_id"></a>
+            </template>
+            <button class="small" @click="planView = null">Cancel</button></div>
+          <template x-if="planView">
+            <div class="review-body plan-body">
+              <template x-if="planView.errors.length > 0">
+                <div class="card error-card plan-errors"><strong>Publish can't go ahead:</strong>
+                  <ul><template x-for="(e, i) in planView.errors" :key="i"><li x-text="e"></li></template></ul></div>
+              </template>
+              <p class="plan-headline" x-text="planHeadline"></p>
+
+              <section>
+                <h4>Package</h4>
+                <dl>
+                  <template x-if="planView.uploads">
+                    <div class="dl-row"><dt>Installer</dt>
+                      <dd><span class="mono small wrap" x-text="planView.installer"></span>
+                        <span class="pill err" x-show="planView.installer_missing">missing</span></dd></div>
+                  </template>
+                  <dt>Version</dt>
+                  <dd>
+                    <template x-if="planView.uploads">
+                      <span><span x-show="planView.version_in_intune"><span x-text="planView.version_in_intune"></span> → </span><strong
+                        x-text="planView.version_new || 'read from the installer during the build'"></strong></span>
+                    </template>
+                    <template x-if="!planView.uploads">
+                      <span><span x-text="planView.version_in_intune || planView.live?.version || '—'"></span> stays in Intune</span>
+                    </template>
+                  </dd>
+                  <dt>Why</dt><dd x-text="planView.reason"></dd>
+                </dl>
+              </section>
+
+              <template x-if="planView.app_id">
+                <section>
+                  <h4>App details</h4>
+                  <template x-if="!planView.compared">
+                    <p class="note small">Not compared with what Intune has now: <span x-text="planView.compare_note"></span>.
+                      <button type="button" class="small" x-show="!planView.signed_in" :disabled="!$store.auth.configured"
+                              @click="planSignIn()">Sign in to compare</button></p>
+                  </template>
+                  <p class="muted" x-show="planView.compared && planView.metadata.length === 0">No changes: Intune has the same details as the recipe.</p>
+                  <table class="table plan-table" x-show="planView.metadata.length > 0">
+                    <thead><tr><th></th><th>In Intune now</th><th>After Publish</th></tr></thead>
+                    <tbody>
+                      <template x-for="m in planView.metadata" :key="m.field">
+                        <tr>
+                          <td class="nowrap" x-text="m.label"></td>
+                          <template x-if="m.note">
+                            <td colspan="2" :class="m.change === 'stays' ? 'warn-text' : ''" x-text="m.note"></td>
+                          </template>
+                          <template x-if="!m.note">
+                            <td class="wrap plan-value del" x-text="m.before || '—'"></td>
+                          </template>
+                          <template x-if="!m.note">
+                            <td class="wrap plan-value add" x-text="m.after || '—'"></td>
+                          </template>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </section>
+              </template>
+
+              <section>
+                <h4>Assignments</h4>
+                <p :class="planView.assignment_mode === 'untouched' ? 'note warn-note small' : 'muted'" x-text="planAssignHead"></p>
+                <table class="table plan-table" x-show="planView.assignments.length > 0">
+                  <tbody>
+                    <template x-for="(a, i) in planView.assignments" :key="i">
+                      <tr :class="a.change === 'remove' ? 'plan-removed' : ''">
+                        <td class="plan-change"><template x-if="planChange(a.change)">
+                          <span class="pill" :class="planChange(a.change).cls" x-text="planChange(a.change).label"></span></template></td>
+                        <td x-text="a.intent"></td>
+                        <td><span x-text="planTarget(a)"></span> <span class="pill" x-show="a.exclude">exclude</span>
+                          <div class="mono small muted" x-show="a.name && a.name !== a.target && a.target !== 'allDevices' && a.target !== 'allUsers'" x-text="a.target"></div>
+                          <div class="small muted" x-show="a.summary" x-text="a.summary"></div>
+                          <div class="small warn-text" x-show="a.note" x-text="a.note"></div>
+                          <div class="small" x-show="a.message" :class="a.level === 'error' ? 'err-text' : 'warn-text'" x-text="a.message"></div></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </section>
+
+              <template x-if="planNotes.length > 0">
+                <div class="note warn-note small import-warnings"><strong>Worth a look before publishing:</strong>
+                  <ul><template x-for="(w, i) in planNotes" :key="i"><li x-text="w"></li></template></ul></div>
+              </template>
+            </div>
+          </template>
+          <div class="modal-foot">
+            <span class="muted small plan-foot-note">Nothing has been changed yet.</span>
+            <button @click="planView = null">Cancel</button>
+            <button class="primary" :disabled="!planView || planView.errors.length > 0" @click="confirmPublish()" x-text="planButton"></button>
+          </div>
         </div>
       </div>
 
