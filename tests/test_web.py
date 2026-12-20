@@ -408,6 +408,83 @@ class WebTest(WebBase):
             self.assertEqual(r.json()["signing"]["sign_by_default"], True)
         self.assertIn("sign_by_default: true", (self.tmp / "config.yaml").read_text())
 
+    def test_projects_folder_setting_switches_at_once(self):
+        from macpackager.web.app import create_app
+        start, synced = self.tmp / "start", self.tmp / "OneDrive - Contoso" / "Packaging"
+        synced.mkdir(parents=True)
+        make_project(synced, "demo")
+        (self.tmp / "file").write_text("")
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        config = self.tmp / "config.yaml"
+        app = create_app(start, TOKEN, provider_factory=lambda on_device_code, **_: FakeProvider(on_device_code),
+                         projects_source="default")
+        app.state.config_path = config
+        app.state.browse_roots = [self.tmp.resolve()]
+        ctx = app.state.ctx
+        with TestClient(app, base_url=BASE) as c, \
+                mock.patch("macpackager.web.api_common.installer_identities", return_value=[]), \
+                mock.patch("macpackager.web.api_common.default_projects_dir", return_value=start.resolve()):
+            c.cookies.set("macpkg_session", TOKEN)
+
+            def put(value, **more):
+                return c.put("/api/settings", headers=H, json={"projects_dir": value, **more})
+
+            self.assertEqual(c.get("/api/settings").json()["projects_dir"], {
+                "path": str(start.resolve()), "exists": False, "source": "default", "stored": None,
+                "default": str(start.resolve())})
+            self.assertFalse(c.get("/api/info").json()["projects_dir_exists"])
+            self.assertEqual(c.get("/api/macos/projects").json(), [])
+
+            # a typo must not become a new folder; the web API stays inside the browse roots
+            for bad in ("projects", str(self.tmp / "missing"), str(self.tmp / "file"), outside.name):
+                self.assertEqual(put(bad).status_code, 400, bad)
+            self.assertFalse(config.exists())
+            self.assertEqual(ctx.projects_dir, start.resolve())
+
+            # not while a build or publish works in the current folder (a waiting sign-in is fine)
+            gate = threading.Event()
+            self.addCleanup(gate.set)
+            job = ctx.jobs.submit("build", "Busy", lambda reporter: gate.wait(5))
+            r = put(str(synced))
+            self.assertEqual((r.status_code, config.exists()), (400, False))
+            self.assertIn("job is running", r.json()["detail"])
+            gate.set()
+            self.assertTrue(job.wait(5))
+
+            s = put(f" {synced} ").json()["projects_dir"]
+            self.assertEqual(s, {"path": str(synced.resolve()), "exists": True, "source": "config",
+                                 "stored": str(synced), "default": str(start.resolve())})
+            self.assertIn("projects_dir:", config.read_text())
+            info = c.get("/api/info").json()
+            self.assertEqual((info["projects_dir"], info["projects_dir_exists"]), (str(synced.resolve()), True))
+            self.assertEqual([p["name"] for p in c.get("/api/macos/projects").json()], ["demo"])
+            self.assertEqual(c.get("/api/macos/projects/demo").json()["path"], str((synced / "demo").resolve()))
+
+            # the folder went away (sync client stopped): other settings can still be saved
+            hidden = synced.rename(synced.parent / "Packaging.offline")
+            r = put(str(synced), identifier_prefix="com.contoso.pkg")
+            self.assertEqual((r.status_code, r.json()["projects_dir"]["exists"]), (200, False))
+            hidden.rename(synced)
+
+            # empty: back to the default
+            s = put("").json()["projects_dir"]
+            self.assertEqual((s["path"], s["source"], s["stored"]), (str(start.resolve()), "default", None))
+            self.assertNotIn("projects_dir", config.read_text())
+            self.assertEqual(c.get("/api/macos/projects").json(), [])
+
+    def test_projects_folder_from_flag_or_environment_stays(self):
+        # WebBase's app got its folder explicitly, like `macpackager ui --projects-dir`.
+        other = self.tmp / "other"
+        other.mkdir()
+        with mock.patch("macpackager.web.api_common.installer_identities", return_value=[]):
+            s = self.client.get("/api/settings").json()["projects_dir"]
+            self.assertEqual((s["source"], s["path"]), ("flag", str((self.tmp / "projects").resolve())))
+            s = self.client.put("/api/settings", headers=H, json={"projects_dir": str(other)}).json()["projects_dir"]
+        self.assertEqual((s["source"], s["path"], s["stored"]),
+                         ("flag", str((self.tmp / "projects").resolve()), str(other)))   # stored for the next run
+        self.assertEqual(self.app.state.ctx.projects_dir, (self.tmp / "projects").resolve())
+
     # -- file browser ----------------------------------------------------------------------
     def test_fs_browse(self):
         (self.tmp / "Downloads").mkdir()

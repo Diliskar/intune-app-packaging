@@ -35,7 +35,7 @@ const fmt = {
 };
 
 // Must match API_VERSION in web/api_common.py (see there).
-const EXPECTED_API_VERSION = 6;
+const EXPECTED_API_VERSION = 7;
 
 // Tiny event bus so platform modules can react to finished jobs / sign-in changes.
 const bus = new EventTarget();
@@ -102,7 +102,8 @@ document.addEventListener("alpine:init", () => {
   });
 
   // -- file picker (browses the Mac running the server: home folder and /Volumes) -----
-  // const path = await Alpine.store("picker").open({ title, accept: "installer" | "file" | "image" | "any" })
+  // const path = await Alpine.store("picker").open({ title, accept: "installer" | "file" | "image" | "any" | "folder" })
+  // accept "folder": files are shown dimmed and "Choose this folder" returns the folder being shown.
   Alpine.store("picker", {
     visible: false,
     title: "",
@@ -116,7 +117,7 @@ document.addEventListener("alpine:init", () => {
 
     open({ title = "Choose a file", accept = "any", start = null } = {}) {
       Object.assign(this, { visible: true, title, accept, error: null, entries: [] });
-      this.load(start);
+      this.load(start).then(() => { if (start && this.error) this.load(null); });   // start folder gone: the default
       return new Promise((resolve) => { this._resolve = resolve; });
     },
     async load(path) {
@@ -131,7 +132,7 @@ document.addEventListener("alpine:init", () => {
       }
     },
     selectable(e) {
-      if (e.type === "dir") return false;
+      if (e.type === "dir" || this.accept === "folder") return false;
       if (this.accept === "installer") return e.type === "installer";
       if (this.accept === "image") return /\.(png|jpe?g)$/i.test(e.name);
       if (this.accept === "file") return e.type === "file";
@@ -149,12 +150,24 @@ document.addEventListener("alpine:init", () => {
     cancel() { this.choose(null); },
   });
 
-  // -- global settings (signing defaults, identifier prefix, Intune connection) --------
+  // -- global settings (projects folder, signing defaults, identifier prefix, Intune connection) --
   Alpine.store("settings", {
     visible: false,
     data: null,
     form: null,
     saving: false,
+    // Platform modules add a function that returns true while they hold unsaved changes;
+    // switching the projects folder asks before discarding them.
+    unsavedGuards: [],
+    // The projects folder follows the setting unless --projects-dir or MACPKG_PROJECTS_DIR chose it.
+    get projectsLocked() { return !!this.data && ["flag", "env"].includes(this.data.projects_dir.source); },
+    async chooseProjectsDir() {
+      const p = this.data.projects_dir;
+      const path = await Alpine.store("picker").open({
+        title: "Choose the projects folder", accept: "folder",
+        start: this.form.projects_dir || (p.exists ? p.path : null) });
+      if (path) this.form.projects_dir = path;
+    },
     // Intune values set by an environment variable can't be changed here (the variable wins).
     fromEnv(key) { return !!this.data && key in this.data.intune.env; },
     editable(key) { return !this.fromEnv(key) && !(key === "sign_in" && this.data?.intune.app_only); },
@@ -164,7 +177,8 @@ document.addEventListener("alpine:init", () => {
         this.data = await api.get("/api/settings");
         const intune = this.data.intune;
         // Values overridden by the environment are shown (read-only) instead of the stored ones.
-        this.form = { identifier_prefix: this.data.identifier_prefix || "",
+        this.form = { projects_dir: this.data.projects_dir.stored || "",
+                      identifier_prefix: this.data.identifier_prefix || "",
                       identity: this.data.signing.identity || "", sign_by_default: this.data.signing.sign_by_default,
                       tenant_id: intune.env.tenant_id || intune.tenant_id || "",
                       client_id: intune.env.client_id || intune.client_id || "",
@@ -178,7 +192,15 @@ document.addEventListener("alpine:init", () => {
       try {
         // Keep the stored value of anything the environment overrides (its field is read-only).
         const stored = this.data.intune;
+        const projectsBefore = this.data.projects_dir;
+        const body = {};
+        if (!this.projectsLocked) {
+          body.projects_dir = this.form.projects_dir.trim();
+          if (body.projects_dir !== (projectsBefore.stored || "") && this.unsavedGuards.some((dirty) => dirty()) &&
+              !confirm("Switching the projects folder discards your unsaved changes. Continue?")) return;
+        }
         this.data = await api.put("/api/settings", {
+          ...body,
           identifier_prefix: this.form.identifier_prefix,
           signing: { identity: this.form.identity || null, sign_by_default: this.form.sign_by_default },
           intune: {
@@ -189,6 +211,7 @@ document.addEventListener("alpine:init", () => {
         });
         this.visible = false;
         Alpine.store("toast").show("Settings saved", "ok");
+        if (this.data.projects_dir.path !== projectsBefore.path) emit("projects-dir-changed", this.data.projects_dir.path);
         await Alpine.store("auth").refresh();   // the Intune connection may have changed
       } catch (e) {
         Alpine.store("toast").error(e.message);
@@ -288,13 +311,17 @@ function appShell() {
     info: null,
     outdated: false,
     platform: "macos",
-    async init() {
+    async loadInfo() {
       try {
         this.info = await api.get("/api/info");
         this.outdated = this.info.api_version !== EXPECTED_API_VERSION;
       } catch (e) {
         Alpine.store("toast").error(e.message);
       }
+    },
+    async init() {
+      await this.loadInfo();
+      bus.addEventListener("projects-dir-changed", () => this.loadInfo());
       try {
         const saved = localStorage.getItem("macpkg.platform");
         if (saved && this.info?.platforms.some((p) => p.id === saved)) this.platform = saved;

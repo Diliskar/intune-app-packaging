@@ -53,11 +53,21 @@ function macosView() {
       if (first) await this.open(first.name);
       bus.addEventListener("job-finished", (ev) => this.onJobFinished(ev.detail));
       bus.addEventListener("auth-changed", () => this.loadLive());
+      bus.addEventListener("projects-dir-changed", () => this.onProjectsDirChanged());
+      Alpine.store("settings").unsavedGuards.push(() => this.editing && this.dirty);
       window.addEventListener("focus", () => { if (!this.editing) this.loadProjects(); });
       window.addEventListener("beforeunload", (ev) => { if (this.editing && this.dirty) { ev.preventDefault(); ev.returnValue = ""; } });
     },
 
     status(s) { return MACOS_STATUS[s] || { label: s, cls: "" }; },
+
+    // Settings switched to another projects folder: nothing on screen belongs to it.
+    async onProjectsDirChanged() {
+      Object.assign(this, { editing: false, wizard: null, selected: null, detail: null, detailError: null,
+                            script: null, intune: null, intuneError: null, projects: [], loading: true });
+      await this.loadProjects();
+      if (this.projects[0]) await this.open(this.projects[0].name);
+    },
 
     async loadProjects() {
       try {

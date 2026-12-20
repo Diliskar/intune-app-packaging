@@ -4,6 +4,7 @@ signing:
   identity: "Developer ID Installer: Contoso Ltd (TEAMID1234)"
   sign_by_default: true
 identifier_prefix: com.contoso.pkg     # new projects get <prefix>.<app> as package identifier
+projects_dir: /Users/me/OneDrive - Contoso/Packaging   # where the web UI keeps its project folders
 intune:
   tenant_id: contoso.onmicrosoft.com   # tenant id or domain
   client_id: <application-id>          # app registration (see README)
@@ -11,7 +12,8 @@ intune:
 
 The Intune values can be overridden per shell with MACPKG_TENANT_ID,
 MACPKG_CLIENT_ID and MACPKG_SIGN_IN. The client secret for app-only auth is
-never stored here: it only comes from MACPKG_CLIENT_SECRET.
+never stored here: it only comes from MACPKG_CLIENT_SECRET. The projects folder
+can be overridden with `macpackager ui --projects-dir` or MACPKG_PROJECTS_DIR.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional
+from typing import Dict, List, Mapping, Optional, Tuple
 
 import yaml
 
@@ -52,6 +54,7 @@ class IntuneSettings:
 class Config:
     signing: SigningSettings = field(default_factory=SigningSettings)
     identifier_prefix: Optional[str] = None
+    projects_dir: Optional[str] = None  # absolute path; None = ./projects where the UI is started
     intune: IntuneSettings = field(default_factory=IntuneSettings)
 
 
@@ -108,6 +111,7 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
     return Config(signing=SigningSettings(identity=s.get("identity") or None,
                                           sign_by_default=bool(s.get("sign_by_default", False))),
                   identifier_prefix=data.get("identifier_prefix") or None,
+                  projects_dir=_text(data.get("projects_dir")),
                   intune=IntuneSettings(tenant_id=_text(i.get("tenant_id")), client_id=_text(i.get("client_id")),
                                         sign_in=_text(i.get("sign_in"))))
 
@@ -117,11 +121,14 @@ def save_config(cfg: Config, path: Path = CONFIG_PATH) -> None:
     data = {"signing": {"identity": cfg.signing.identity, "sign_by_default": cfg.signing.sign_by_default}}
     if cfg.identifier_prefix:
         data["identifier_prefix"] = cfg.identifier_prefix
+    if cfg.projects_dir:
+        data["projects_dir"] = cfg.projects_dir
     intune = {k: v for k, v in (("tenant_id", cfg.intune.tenant_id), ("client_id", cfg.intune.client_id),
                                 ("sign_in", cfg.intune.sign_in)) if v}
     if intune:
         data["intune"] = intune
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    # width: a long value with spaces (a projects folder in "OneDrive - Contoso") stays on one line
+    path.write_text(yaml.safe_dump(data, sort_keys=False, width=4096))
 
 
 def installer_identities() -> List[str]:
@@ -156,7 +163,45 @@ def resolve_signing_identity(cfg: Config, recipe_enabled: Optional[bool], recipe
     return identity
 
 
-def projects_dir(override: Optional[Path] = None) -> Path:
-    """Where project folders live: explicit override > MACPKG_PROJECTS_DIR > ./projects."""
-    value = override or os.environ.get("MACPKG_PROJECTS_DIR") or (Path.cwd() / "projects")
-    return Path(value).expanduser().resolve()
+# Where the projects folder in use came from. "flag" and "env" are fixed for the life of
+# the process; "config" and "default" follow the setting (the web UI switches at once).
+PROJECTS_SOURCES = ("flag", "env", "config", "default")
+
+
+def default_projects_dir() -> Path:
+    return (Path.cwd() / "projects").resolve()
+
+
+def normalize_projects_dir(value: Optional[str]) -> Optional[str]:
+    """Check a projects folder before it is stored. Empty = None (back to the default).
+
+    The folder must exist: a mistyped path, or a cloud-synced folder whose sync client
+    isn't running, should fail here instead of becoming a new, empty folder later.
+    Symlinks are kept as typed (e.g. ~/OneDrive - Contoso -> ~/Library/CloudStorage/...).
+    """
+    text = _text(value)
+    if text is None:
+        return None
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        raise PackagingError(f"projects folder must be an absolute path (or start with ~), not {text!r}")
+    if not path.is_dir():
+        raise PackagingError(f"projects folder not found: {path}" if not path.exists()
+                             else f"projects folder is not a folder: {path}")
+    return str(path)
+
+
+def resolve_projects_dir(cfg: Config, override: Optional[Path] = None,
+                         env: Optional[Mapping[str, str]] = None) -> Tuple[Path, str]:
+    """(folder, source): --projects-dir > MACPKG_PROJECTS_DIR > projects_dir in the config file > ./projects."""
+    env = os.environ if env is None else env
+    from_env = _text(env.get("MACPKG_PROJECTS_DIR"))
+    if override:
+        value, source = override, "flag"
+    elif from_env:
+        value, source = from_env, "env"
+    elif cfg.projects_dir:
+        value, source = cfg.projects_dir, "config"
+    else:
+        return default_projects_dir(), "default"
+    return Path(value).expanduser().resolve(), source

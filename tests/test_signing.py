@@ -57,6 +57,39 @@ class ConfigFileTest(unittest.TestCase):
             self.assertEqual(loaded.signing.identity, GLOBAL_ID)
             self.assertTrue(loaded.signing.sign_by_default)
 
+    def test_projects_dir(self):
+        from macpackager.config import normalize_projects_dir, resolve_projects_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            synced, path = tmp / "OneDrive - Contoso" / "Packaging", tmp / "config.yaml"
+            synced.mkdir(parents=True)
+            (tmp / "link").symlink_to(synced)
+            (tmp / "file").write_text("")
+
+            self.assertIsNone(normalize_projects_dir("  "))                  # empty = back to the default
+            self.assertEqual(normalize_projects_dir(f" {synced} "), str(synced))
+            self.assertEqual(normalize_projects_dir(str(tmp / "link")), str(tmp / "link"))   # kept as typed
+            for bad in ("projects", str(tmp / "missing"), str(tmp / "file")):
+                with self.assertRaises(PackagingError, msg=bad):
+                    normalize_projects_dir(bad)
+
+            c = cfg(True)
+            save_config(c, path)
+            self.assertNotIn("projects_dir", path.read_text())
+            c.projects_dir = str(tmp / "link")
+            save_config(c, path)
+            loaded = load_config(path)
+            self.assertEqual(loaded.projects_dir, str(tmp / "link"))
+            self.assertEqual(loaded.signing.identity, GLOBAL_ID)             # the rest is kept
+
+            # --projects-dir > MACPKG_PROJECTS_DIR > config file > ./projects
+            env = {"MACPKG_PROJECTS_DIR": str(tmp / "env")}
+            self.assertEqual(resolve_projects_dir(loaded, tmp / "flag", env), (tmp / "flag", "flag"))
+            self.assertEqual(resolve_projects_dir(loaded, None, env), (tmp / "env", "env"))
+            self.assertEqual(resolve_projects_dir(loaded, None, {}), (synced, "config"))      # symlink resolved
+            self.assertEqual(resolve_projects_dir(Config(), None, {"MACPKG_PROJECTS_DIR": " "}),
+                             ((Path.cwd() / "projects").resolve(), "default"))
+
     def test_intune_section(self):
         from macpackager.config import IntuneSettings, resolve_intune, validate_intune
         client = "11111111-2222-3333-4444-555555555555"

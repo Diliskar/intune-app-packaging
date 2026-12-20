@@ -46,10 +46,13 @@ printed in the terminal (it contains a one-time token), or restart it.</p></body
 
 @dataclass
 class WebContext:
-    projects_dir: Path
+    projects_dir: Path                 # replaced when the setting changes (see api_common.put_settings)
     token: str
     jobs: JobManager
     auth: AuthService
+    # Where projects_dir came from (config.PROJECTS_SOURCES). "flag"/"env" were chosen for
+    # this run and stay; "config"/"default" follow the projects_dir setting.
+    projects_source: str = "flag"
     allowed_hosts: Sequence[str] = field(default_factory=lambda: DEFAULT_HOSTS)
 
 
@@ -71,14 +74,15 @@ def _origin_ok(origin: Optional[str], hosts: Sequence[str]) -> bool:
 
 def create_app(projects_dir: Path, token: Optional[str] = None,
                provider_factory: Optional[ProviderFactory] = None,
-               allowed_hosts: Sequence[str] = DEFAULT_HOSTS) -> FastAPI:
+               allowed_hosts: Sequence[str] = DEFAULT_HOSTS, projects_source: str = "flag") -> FastAPI:
     jobs = JobManager()
     # Default sign-in: tenant and app registration from the settings file the app uses
     # (app.state.config_path in tests), read again whenever the settings change.
     factory = provider_factory or config_provider(lambda: getattr(app.state, "config_path", CONFIG_PATH))
     ctx = WebContext(projects_dir=Path(projects_dir).expanduser().resolve(),
                      token=token or secrets.token_urlsafe(32), jobs=jobs,
-                     auth=AuthService(jobs, factory), allowed_hosts=tuple(allowed_hosts))
+                     auth=AuthService(jobs, factory), allowed_hosts=tuple(allowed_hosts),
+                     projects_source=projects_source)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

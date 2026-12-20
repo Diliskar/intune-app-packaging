@@ -21,7 +21,7 @@ def _port_free(port: int) -> bool:
             return False
 
 
-def serve(projects_dir: Path, port: int = 8765, open_browser: bool = True) -> None:
+def serve(projects_dir: Path, port: int = 8765, open_browser: bool = True, projects_source: str = "flag") -> None:
     import uvicorn
 
     from .app import create_app
@@ -29,10 +29,10 @@ def serve(projects_dir: Path, port: int = 8765, open_browser: bool = True) -> No
     if not _port_free(port):
         raise PackagingError(f"port {port} is in use (another 'macpackager ui'?); use --port")
     token = secrets.token_urlsafe(32)
-    app = create_app(projects_dir, token)
+    app = create_app(projects_dir, token, projects_source=projects_source)
     url = f"http://{HOST}:{port}/?token={token}"
     print(f"macpackager UI:  {url}")
-    print(f"projects:        {projects_dir}")
+    print(f"projects:        {projects_dir}{'' if projects_dir.is_dir() else '  (not found)'}")
     print("Press Ctrl+C to stop.", flush=True)
     if open_browser:
         threading.Timer(0.8, webbrowser.open, [url]).start()

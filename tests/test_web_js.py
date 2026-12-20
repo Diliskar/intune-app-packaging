@@ -236,5 +236,129 @@ class SyntaxTest(unittest.TestCase):
         self.assertEqual(json.loads(out), [])
 
 
+# Just enough of the browser and Alpine for app.js's stores to run in jsc.
+SHELL_STUBS = """
+const listeners = {}, stores = {}, calls = [], confirms = [];
+class EventTarget {
+  constructor() { this.l = {}; }
+  addEventListener(n, f) { (this.l[n] = this.l[n] || []).push(f); }
+  dispatchEvent(e) { (this.l[e.type] || []).forEach((f) => f(e)); }
+}
+class CustomEvent { constructor(type, init) { this.type = type; this.detail = init && init.detail; } }
+class URLSearchParams {
+  constructor() { this.p = []; }
+  set(k, v) { this.p.push(`${k}=${encodeURIComponent(v)}`); }
+  toString() { return this.p.join("&"); }
+}
+const document = { addEventListener(n, f) { listeners[n] = f; } };
+const Alpine = { store(name, value) { if (value !== undefined) stores[name] = value; return stores[name]; } };
+var setTimeout = () => 0;      // toasts dismiss themselves after seconds; jsc would wait for that
+let confirmAnswer = true;
+const confirm = (message) => { confirms.push(message); return confirmAnswer; };
+let server = null;
+const api = {
+  async get(url) { calls.push(["GET", url]); return JSON.parse(JSON.stringify(server)); },
+  async put(url, body) {
+    calls.push(["PUT", url, body]);
+    if ("projects_dir" in body) {
+      server.projects_dir.stored = body.projects_dir || null;
+      if (server.projects_dir.source !== "flag") server.projects_dir.path = body.projects_dir || server.projects_dir.default;
+    }
+    return JSON.parse(JSON.stringify(server));
+  },
+};
+"""
+
+
+@unittest.skipUnless(JSC.exists(), "JavaScriptCore (jsc) not available")
+class SettingsStoreTest(unittest.TestCase):
+    """The projects folder in the Settings dialog (the store in app.js, without a browser)."""
+
+    def run_js(self, body: str) -> dict:
+        settings = {"signing": {"identity": None, "sign_by_default": False}, "identities": [],
+                    "identifier_prefix": None, "identifier_prefix_suggested": "com.example.pkg",
+                    "projects_dir": {"path": "/Users/a/projects", "exists": True, "source": "default",
+                                     "stored": None, "default": "/Users/a/projects"},
+                    "intune": {"tenant_id": None, "client_id": None, "sign_in": "browser", "env": {},
+                               "app_only": False, "error": None}}
+        out = jsc(SHELL_STUBS + (STATIC / "app.js").read_text() + f"""
+server = {json.dumps(settings)};
+listeners["alpine:init"]();
+stores.auth.refresh = async () => {{}};
+const settings = stores.settings, changed = [];
+bus.addEventListener("projects-dir-changed", (ev) => changed.push(ev.detail));
+const puts = () => calls.filter((c) => c[0] === "PUT").map((c) => c[2]);
+(async () => {{
+{body}
+}})().then((r) => print(JSON.stringify(r)), (e) => print(JSON.stringify({{ error: String(e) }})));
+""")
+        return json.loads(out)
+
+    def test_switching_the_folder_tells_the_page(self):
+        r = self.run_js("""
+  await settings.open();
+  const empty = settings.form.projects_dir;
+  settings.form.projects_dir = " /Users/a/OneDrive - Contoso/Packaging ";
+  await settings.save();
+  const first = { sent: puts()[0].projects_dir, changed: [...changed], visible: settings.visible };
+  await settings.open();                       // saving again without a change: no reload
+  const shown = settings.form.projects_dir;
+  await settings.save();
+  return { empty, first, shown, changed, toasts: stores.toast.items.map((t) => t.kind) };
+""")
+        self.assertEqual(r["empty"], "")
+        self.assertEqual(r["first"], {"sent": "/Users/a/OneDrive - Contoso/Packaging",
+                                      "changed": ["/Users/a/OneDrive - Contoso/Packaging"], "visible": False})
+        self.assertEqual(r["shown"], "/Users/a/OneDrive - Contoso/Packaging")
+        self.assertEqual(len(r["changed"]), 1)
+        self.assertEqual(r["toasts"], ["ok", "ok"])
+
+    def test_unsaved_changes_are_asked_about_first(self):
+        r = self.run_js("""
+  settings.unsavedGuards.push(() => true);
+  await settings.open();
+  await settings.save();                       // folder untouched: no question
+  const quiet = confirms.length;
+  await settings.open();
+  settings.form.projects_dir = "/Users/a/other";
+  confirmAnswer = false;
+  await settings.save();
+  const refused = { puts: puts().length, visible: settings.visible, saving: settings.saving };
+  confirmAnswer = true;
+  await settings.save();
+  return { quiet, refused, confirms: confirms.length, puts: puts().length, changed };
+""")
+        self.assertEqual(r["quiet"], 0)
+        self.assertEqual(r["refused"], {"puts": 1, "visible": True, "saving": False})
+        self.assertEqual((r["confirms"], r["puts"], r["changed"]), (2, 2, ["/Users/a/other"]))
+
+    def test_folder_from_flag_is_left_alone(self):
+        r = self.run_js("""
+  server.projects_dir = { ...server.projects_dir, source: "flag", path: "/Volumes/x", stored: "/Users/a/stored" };
+  await settings.open();
+  const locked = settings.projectsLocked;
+  await settings.save();
+  return { locked, sent: "projects_dir" in puts()[0], changed };
+""")
+        self.assertEqual(r, {"locked": True, "sent": False, "changed": []})
+
+    def test_folder_picker_only_returns_folders(self):
+        r = self.run_js("""
+  const picker = stores.picker;
+  server = { path: "/Users/a", parent: null, entries: [] };
+  const chosen = picker.open({ title: "t", accept: "folder", start: "/Users/a/gone" });
+  const file = { type: "file", name: "a.txt", path: "/Users/a/a.txt" }, app = { type: "installer", name: "A.app", path: "/Users/a/A.app" };
+  const selectable = [picker.selectable(file), picker.selectable(app)];
+  picker.click(file);
+  const open = picker.visible;
+  await picker.load("/Users/a/sub");
+  picker.choose(picker.path);
+  return { selectable, open, chosen: await chosen, error: picker.error,
+           browsed: calls.filter((c) => c[0] === "GET").map((c) => c[1]) };
+""")
+        self.assertEqual(r, {"selectable": [False, False], "open": True, "chosen": "/Users/a", "error": None,
+                             "browsed": ["/api/fs/browse?path=%2FUsers%2Fa%2Fgone", "/api/fs/browse?path=%2FUsers%2Fa%2Fsub"]})
+
+
 if __name__ == "__main__":
     unittest.main()

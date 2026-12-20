@@ -85,8 +85,12 @@
           <h2>Projects</h2>
           <button class="small" @click="loadProjects()" title="Refresh">↻</button>
         </div>
-        <p class="muted small" x-show="!loading && !projects.length">
+        <p class="muted small" x-show="!loading && !projects.length && info?.projects_dir_exists !== false">
           No projects in <code x-text="info?.projects_dir"></code> yet.
+        </p>
+        <p class="err-text small" x-show="!loading && !projects.length && info?.projects_dir_exists === false">
+          The projects folder <code x-text="info?.projects_dir"></code> was not found. If it is a synced folder or
+          a volume, check that it is available; otherwise choose another one in Settings.
         </p>
         <ul class="projects">
           <template x-for="p in projects" :key="p.name">
@@ -697,37 +701,29 @@
   </aside>
 </main>
 
-<div class="modal" x-data x-show="$store.picker.visible" x-transition.opacity
-     @keydown.escape.window="$store.picker.visible && $store.picker.cancel()" @click.self="$store.picker.cancel()">
-  <div class="modal-box picker">
-    <div class="modal-head"><strong x-text="$store.picker.title"></strong>
-      <button class="small" @click="$store.picker.cancel()">Cancel</button></div>
-    <div class="picker-path row">
-      <button class="small" :disabled="!$store.picker.parent" @click="$store.picker.load($store.picker.parent)">↑</button>
-      <input type="text" class="mono small" :value="$store.picker.path" @keydown.enter="$store.picker.load($event.target.value)">
-      <label class="inline small"><input type="checkbox" x-model="$store.picker.showHidden" @change="$store.picker.load($store.picker.path)"> hidden</label>
-    </div>
-    <p class="err-text small picker-error" x-show="$store.picker.error" x-text="$store.picker.error"></p>
-    <ul class="picker-list">
-      <template x-for="e in $store.picker.entries" :key="e.path">
-        <li><button :class="{ dim: e.type !== 'dir' && !$store.picker.selectable(e) }" @click="$store.picker.click(e)">
-          <span class="picker-icon" x-text="e.type === 'dir' ? '📁' : e.type === 'installer' ? '📦' : '📄'"></span>
-          <span class="picker-name" x-text="e.name"></span>
-          <span class="muted small" x-text="e.size != null ? fmt.bytes(e.size) : ''"></span></button></li>
-      </template>
-      <li class="muted small" x-show="!$store.picker.entries.length && !$store.picker.error">Empty folder</li>
-    </ul>
-  </div>
-</div>
-
 <div class="modal" x-data x-show="$store.settings.visible" x-transition.opacity
-     @keydown.escape.window="$store.settings.visible = false" @click.self="$store.settings.visible = false">
+     @keydown.escape.window="if (!$store.picker.visible) $store.settings.visible = false" @click.self="$store.settings.visible = false">
   <div class="modal-box settings">
     <div class="modal-head"><strong>Settings</strong>
       <span class="mono small muted" x-text="$store.settings.data?.config_path"></span>
       <button class="small" @click="$store.settings.visible = false">Close</button></div>
     <template x-if="$store.settings.form">
       <div class="form settings-body">
+        <div class="field"><span>Projects folder</span>
+          <div class="row">
+            <input type="text" class="mono" x-model="$store.settings.form.projects_dir" aria-label="Projects folder"
+                   :placeholder="$store.settings.data.projects_dir.default"
+                   :disabled="$store.settings.projectsLocked" autocomplete="off" spellcheck="false">
+            <button type="button" :disabled="$store.settings.projectsLocked" @click="$store.settings.chooseProjectsDir()">Choose…</button>
+          </div>
+          <small x-show="!$store.settings.projectsLocked">Where the project folders (recipe, files, scripts, built packages) are kept,
+            for example a synced OneDrive or SharePoint folder. Existing projects are not moved: move their folders
+            yourself. Empty: <code x-text="$store.settings.data.projects_dir.default"></code>.</small>
+          <small x-show="$store.settings.projectsLocked">This run uses <code x-text="$store.settings.data.projects_dir.path"></code>,
+            set by <code x-text="$store.settings.data.projects_dir.source === 'env' ? 'MACPKG_PROJECTS_DIR' : '--projects-dir'"></code>
+            when the server was started. Start it without that to use the folder from the settings.</small>
+          <small class="err-text" x-show="!$store.settings.data.projects_dir.exists">
+            <code x-text="$store.settings.data.projects_dir.path"></code> was not found.</small></div>
         <label class="field"><span>Package identifier prefix</span>
           <input type="text" class="mono" x-model="$store.settings.form.identifier_prefix" :placeholder="$store.settings.data.identifier_prefix_suggested">
           <small>New projects get <code x-text="($store.settings.form.identifier_prefix || $store.settings.data.identifier_prefix_suggested) + '.appname'"></code>.
@@ -775,6 +771,36 @@
     <div class="modal-foot">
       <button @click="$store.settings.visible = false">Cancel</button>
       <button class="primary" :disabled="!$store.settings.form || $store.settings.saving" @click="$store.settings.save()">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- The picker comes after the Settings dialog on purpose: Settings opens it (projects folder), so it
+     has to paint above it, and Escape has to reach the Settings handler while the picker is still open. -->
+<div class="modal" x-data x-show="$store.picker.visible" x-transition.opacity
+     @keydown.escape.window="$store.picker.visible && $store.picker.cancel()" @click.self="$store.picker.cancel()">
+  <div class="modal-box picker">
+    <div class="modal-head"><strong x-text="$store.picker.title"></strong>
+      <button class="small" @click="$store.picker.cancel()">Cancel</button></div>
+    <div class="picker-path row">
+      <button class="small" :disabled="!$store.picker.parent" @click="$store.picker.load($store.picker.parent)">↑</button>
+      <input type="text" class="mono small" :value="$store.picker.path" @keydown.enter="$store.picker.load($event.target.value)">
+      <label class="inline small"><input type="checkbox" x-model="$store.picker.showHidden" @change="$store.picker.load($store.picker.path)"> hidden</label>
+    </div>
+    <p class="err-text small picker-error" x-show="$store.picker.error" x-text="$store.picker.error"></p>
+    <ul class="picker-list">
+      <template x-for="e in $store.picker.entries" :key="e.path">
+        <li><button :class="{ dim: e.type !== 'dir' && !$store.picker.selectable(e) }" @click="$store.picker.click(e)">
+          <span class="picker-icon" x-text="e.type === 'dir' ? '📁' : e.type === 'installer' ? '📦' : '📄'"></span>
+          <span class="picker-name" x-text="e.name"></span>
+          <span class="muted small" x-text="e.size != null ? fmt.bytes(e.size) : ''"></span></button></li>
+      </template>
+      <li class="muted small" x-show="!$store.picker.entries.length && !$store.picker.error">Empty folder</li>
+    </ul>
+    <div class="modal-foot" x-show="$store.picker.accept === 'folder'">
+      <span class="mono small muted picker-name" x-text="$store.picker.path"></span>
+      <button class="primary" :disabled="!$store.picker.path || !!$store.picker.error"
+              @click="$store.picker.choose($store.picker.path)">Choose this folder</button>
     </div>
   </div>
 </div>

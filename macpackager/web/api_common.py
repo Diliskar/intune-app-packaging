@@ -13,17 +13,18 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .. import __version__
-from ..config import (CONFIG_PATH, DEFAULT_SIGN_IN, IntuneSettings, installer_identities, load_config,
-                      resolve_intune, save_config, validate_intune)
+from ..config import (CONFIG_PATH, DEFAULT_SIGN_IN, IntuneSettings, default_projects_dir, installer_identities,
+                      load_config, normalize_projects_dir, resolve_intune, save_config, validate_intune)
 from ..util import PackagingError, log
 from .app import WebContext
+from .jobs import TERMINAL
 
 router = APIRouter(prefix="/api")
 
 # Bump when the API changes in a way the frontend depends on. The page compares it with
 # its own EXPECTED_API_VERSION: static files are re-read on every request, Python code
 # only on restart, so after an update the page can be newer than the running server.
-API_VERSION = 6
+API_VERSION = 7
 
 PLATFORMS = [
     {"id": "macos", "label": "macOS", "enabled": True},
@@ -43,7 +44,7 @@ def get_ctx(request: Request) -> WebContext:
 @router.get("/info")
 def info(ctx: WebContext = Depends(get_ctx)):
     return {"version": __version__, "api_version": API_VERSION, "platforms": PLATFORMS,
-            "projects_dir": str(ctx.projects_dir)}
+            "projects_dir": str(ctx.projects_dir), "projects_dir_exists": ctx.projects_dir.is_dir()}
 
 
 # -- auth ------------------------------------------------------------------------
@@ -164,6 +165,7 @@ class IntuneIn(BaseModel):
 class SettingsIn(BaseModel):
     signing: Optional[SigningIn] = None          # omitted = unchanged
     identifier_prefix: Optional[str] = None      # omitted = unchanged, "" = clear
+    projects_dir: Optional[str] = None           # omitted = unchanged, "" = back to ./projects
     intune: Optional[IntuneIn] = None            # omitted = unchanged
 
 
@@ -224,6 +226,21 @@ def _connection_key(cfg):
     return (conn.tenant_id, conn.client_id), conn.sign_in
 
 
+def _projects_settings(cfg, ctx: WebContext) -> dict:
+    """The folder in use and where it comes from; `stored` is the config file's own value."""
+    return {"path": str(ctx.projects_dir), "exists": ctx.projects_dir.is_dir(), "source": ctx.projects_source,
+            "stored": cfg.projects_dir, "default": str(default_projects_dir())}
+
+
+def _projects_target(cfg, ctx: WebContext):
+    """(folder, source) the server should use for these settings; None if a flag/variable decides."""
+    if ctx.projects_source not in ("config", "default"):
+        return None
+    if cfg.projects_dir:
+        return Path(cfg.projects_dir).expanduser().resolve(), "config"
+    return default_projects_dir(), "default"
+
+
 @router.get("/settings")
 def get_settings(request: Request):
     from ..scaffold import DEFAULT_PREFIX, suggested_prefix
@@ -232,6 +249,7 @@ def get_settings(request: Request):
     return {"signing": {"identity": cfg.signing.identity, "sign_by_default": cfg.signing.sign_by_default},
             "identities": _identities(), "config_path": str(path),
             "identifier_prefix": cfg.identifier_prefix,
+            "projects_dir": _projects_settings(cfg, get_ctx(request)),
             "intune": _intune_settings(cfg),
             "identifier_prefix_suggested": suggested_prefix(project_identifiers(get_ctx(request).projects_dir))
             or DEFAULT_PREFIX}
@@ -252,6 +270,18 @@ def put_settings(body: SettingsIn, request: Request):
         if prefix and not PREFIX_RE.match(prefix):
             raise PackagingError(f"invalid identifier prefix {prefix!r}: use something like com.contoso.pkg")
         cfg.identifier_prefix = prefix or None
+    ctx = get_ctx(request)
+    # An unchanged value is not checked again, so the other settings can still be saved
+    # while the folder is unavailable (sync client not running, volume not mounted).
+    if body.projects_dir is not None and body.projects_dir.strip() != (cfg.projects_dir or ""):
+        stored = normalize_projects_dir(body.projects_dir)
+        if stored and not path_allowed(request, Path(stored).resolve()):
+            raise PackagingError("the projects folder must be inside your home folder or /Volumes")
+        cfg.projects_dir = stored
+    projects = _projects_target(cfg, ctx)
+    if projects and projects[0] != ctx.projects_dir and \
+            any(j.status not in TERMINAL and j.kind != "signin" for j in ctx.jobs.list()):
+        raise PackagingError("a job is running: wait for it to finish before changing the projects folder")
     before = _connection_key(cfg)
     if body.intune is not None:
         cfg.intune = IntuneSettings(tenant_id=(body.intune.tenant_id or "").strip() or None,
@@ -259,11 +289,16 @@ def put_settings(body: SettingsIn, request: Request):
                                     sign_in=(body.intune.sign_in or "").strip() or None)
         validate_intune(cfg.intune)
     save_config(cfg, path)
+    if projects and projects[0] != ctx.projects_dir:
+        log.info("projects folder: %s", projects[0])
+        ctx.projects_dir = projects[0]
+    if projects:
+        ctx.projects_source = projects[1]
     after = _connection_key(cfg)
     if after != before:
         # Rebuild the sign-in for the new settings. Accounts of another tenant or app
         # registration can't be used with the new one, so they are signed out.
-        get_ctx(request).auth.reset(sign_out=after[0] != before[0])
+        ctx.auth.reset(sign_out=after[0] != before[0])
     return get_settings(request)
 
 

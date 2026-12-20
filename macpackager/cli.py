@@ -7,7 +7,7 @@
   macpackager upload <project> <pkg>         upload an already built pkg
   macpackager apps                           list macOS PKG apps in Intune
   macpackager groups <search>                find Entra ID groups for assignments
-  macpackager config show|signing|prefix|intune   global settings (signing, Intune connection)
+  macpackager config show|signing|prefix|intune|projects-dir   global settings
   macpackager ui [--port 8765]               local web UI
 """
 from __future__ import annotations
@@ -21,8 +21,8 @@ from pathlib import Path
 
 from . import __version__, workflow
 from .builder import BuildResult
-from .config import (CONFIG_PATH, SIGN_IN_METHODS, installer_identities, load_config, resolve_intune,
-                     save_config, validate_intune)
+from .config import (CONFIG_PATH, SIGN_IN_METHODS, installer_identities, load_config, normalize_projects_dir,
+                     resolve_intune, resolve_projects_dir, save_config, validate_intune)
 from .events import CliReporter
 from .progress import BarAwareHandler
 from .project import load_project
@@ -131,13 +131,12 @@ def cmd_groups(args) -> None:
 
 
 def cmd_ui(args) -> None:
-    from .config import projects_dir
     try:
         from .web.server import serve
     except ImportError as exc:
         raise PackagingError(f"web UI dependencies are missing ({exc.name}): run 'uv sync'")
-    serve(projects_dir(Path(args.projects_dir) if args.projects_dir else None), port=args.port,
-          open_browser=not args.no_browser)
+    projects, source = resolve_projects_dir(load_config(), Path(args.projects_dir) if args.projects_dir else None)
+    serve(projects, port=args.port, open_browser=not args.no_browser, projects_source=source)
 
 
 def cmd_config_prefix(args) -> None:
@@ -150,9 +149,23 @@ def cmd_config_prefix(args) -> None:
     cmd_config_show(args)
 
 
+PROJECTS_SOURCE_NOTES = {"env": " (from MACPKG_PROJECTS_DIR)", "config": "",
+                         "default": " (not set: ./projects where 'macpackager ui' is started)"}
+
+
+def cmd_config_projects_dir(args) -> None:
+    cfg = load_config()
+    cfg.projects_dir = normalize_projects_dir(args.path)
+    save_config(cfg)
+    cmd_config_show(args)
+
+
 def cmd_config_show(args) -> None:
     cfg = load_config()
     print(f"config file:      {CONFIG_PATH}{'' if CONFIG_PATH.is_file() else ' (not created yet)'}")
+    projects, source = resolve_projects_dir(cfg)
+    print(f"projects folder:  {projects}{PROJECTS_SOURCE_NOTES[source]}"
+          f"{'' if source == 'default' or projects.is_dir() else ' (not found)'}")
     print(f"identifier prefix:{' ' + cfg.identifier_prefix if cfg.identifier_prefix else ' (not set: com.example.pkg)'}")
     print(f"signing identity: {cfg.signing.identity or '(none)'}")
     print(f"sign by default:  {'yes' if cfg.signing.sign_by_default else 'no'}")
@@ -250,7 +263,8 @@ def main(argv=None) -> int:
 
     s = sub.add_parser("ui", help="start the local web UI")
     s.add_argument("--port", type=int, default=8765)
-    s.add_argument("--projects-dir", help="project folders (default $MACPKG_PROJECTS_DIR or ./projects)")
+    s.add_argument("--projects-dir", help="project folders for this run (default: $MACPKG_PROJECTS_DIR, "
+                                          "else `config projects-dir`, else ./projects)")
     s.add_argument("--no-browser", action="store_true", help="don't open the browser")
     s.set_defaults(func=cmd_ui)
 
@@ -265,6 +279,9 @@ def main(argv=None) -> int:
     c = csub.add_parser("prefix", help="set the package identifier prefix for new projects")
     c.add_argument("prefix", help='e.g. com.contoso.pkg; "" to clear')
     c.set_defaults(func=cmd_config_prefix)
+    c = csub.add_parser("projects-dir", help="set the folder the web UI keeps its projects in")
+    c.add_argument("path", help='an existing folder, e.g. "~/OneDrive - Contoso/Packaging"; "" for ./projects')
+    c.set_defaults(func=cmd_config_projects_dir)
     c = csub.add_parser("intune", help="set the tenant, app registration and sign-in method")
     c.add_argument("--tenant", help='tenant id or domain, e.g. contoso.onmicrosoft.com; "" to clear')
     c.add_argument("--client-id", help='Application (client) ID of the app registration; "" to clear')
