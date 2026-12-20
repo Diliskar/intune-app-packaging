@@ -25,7 +25,7 @@ from ..builder import BuildResult, _safe
 from ..intune.content import APPS, portal_url
 from ..project import ICON_TYPES, Project, load_project
 from ..recipe_io import read_recipe, recipe_file, render_recipe, validate_text, write_text_validated
-from ..state import import_warnings, load_contents, load_state, save_contents
+from ..state import import_warnings, load_contents, load_state, save_contents, upload_history
 from ..util import PackagingError, log
 from .api_common import get_ctx
 from .app import WebContext
@@ -108,7 +108,7 @@ def project_status(project: Project) -> dict:
             return {"status": "nosource",
                     "message": f"Imported from Intune, where package {state.get('version')} is. Intune doesn't hand "
                                "the installer out, so the project has none yet: Publish updates metadata and "
-                               "assignments; to upload a new version, choose the installer (Edit, then Source)"}
+                               "assignments; to upload a new version, choose the installer (Update…)"}
         if workflow.uploaded_before(project):
             return {"status": "nosource",
                     "message": f"installer not found: {project.source}. Package {state.get('version')} is in "
@@ -217,7 +217,8 @@ def get_project(name: str, ctx: WebContext = Depends(get_ctx)):
         **out,
         "error": None,
         **project_status(project),
-        "state": state,
+        "state": {k: v for k, v in state.items() if k != "history"},
+        "uploads": upload_history(project),          # newest first; `kept`: the package file is still in dist/
         "import_warnings": import_warnings(project),
         "app_id": app_id,
         "portal_url": portal_url(app_id) if app_id else None,

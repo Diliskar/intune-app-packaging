@@ -73,6 +73,55 @@ def save_state(project: Project, **values) -> None:
     (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
 
 
+# -- upload history ---------------------------------------------------------------------
+# Every package that was uploaded from the project, oldest first, with what is needed to
+# upload the kept file (dist/<pkg>) again: its checksum and the detection info of the build.
+
+HISTORY_MAX = 50
+
+
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(_CHUNK), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def upload_entry(project: Project, result, content_version: str) -> dict:
+    """The history entry for a package that was just committed (`result`: builder.BuildResult)."""
+    pkg = result.pkg_path
+    return {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "version": result.version,
+            "content_version": content_version, "pkg": pkg.name, "size": pkg.stat().st_size,
+            "sha256": file_sha256(pkg), "pkg_identifier": result.pkg_identifier,
+            "bundles": [{"bundle_id": b.bundle_id, "version": b.version, "install_path": b.install_path}
+                        for b in result.bundles],
+            "passthrough": bool(result.passthrough), "source": project.source.name}
+
+
+def history_with(project: Project, entry: dict) -> list:
+    """The project's upload history with `entry` added (for save_state(history=...))."""
+    history = load_state(project).get("history")
+    return ([e for e in history if isinstance(e, dict)] if isinstance(history, list) else [])[-(HISTORY_MAX - 1):] + [entry]
+
+
+def upload_history(project: Project) -> list:
+    """Uploads from this project, newest first. `kept`: the package file is still in dist/ with the
+    size it had (its checksum is only compared when the file is used again)."""
+    history = load_state(project).get("history")
+    out = []
+    for entry in reversed(history if isinstance(history, list) else []):
+        if not isinstance(entry, dict) or not entry.get("pkg"):
+            continue
+        path = project.base_dir / "dist" / Path(str(entry["pkg"])).name
+        try:
+            kept = path.is_file() and path.stat().st_size == entry.get("size")
+        except OSError:
+            kept = False
+        out.append({**entry, "kept": kept})
+    return out
+
+
 def save_import(project: Project, app_id: str, content_version: Optional[str], version: Optional[str],
                 pkg: Optional[str], warnings: Optional[list] = None, bundle_id: Optional[str] = None) -> None:
     """The project was made from an app that is already in Intune (importer.py).

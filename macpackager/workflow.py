@@ -12,8 +12,8 @@ from .builder import BuildResult, build
 from .config import load_config, resolve_signing_identity
 from .events import ProgressLike, Reporter, as_reporter
 from .project import Project
-from .state import (import_warnings, load_state, package_fingerprint, package_fingerprint_cached, save_contents,
-                    save_state)
+from .state import (history_with, import_warnings, load_state, package_fingerprint, package_fingerprint_cached,
+                    save_contents, save_state, upload_entry)
 from .util import PackagingError
 
 
@@ -38,8 +38,8 @@ def signing_identity(project: Project, sign: Optional[bool] = None) -> Optional[
 
 
 def missing_installer(project: Project) -> str:
-    return (f"installer not found: {project.source}\nChoose it again (Edit, then Source, in the web UI; "
-            "'source:' in recipe.yaml).")
+    return (f"installer not found: {project.source}\nChoose it again (Update… or Edit, then Source, in the web UI; "
+            "'macpackager update' or 'source:' in recipe.yaml on the command line).")
 
 
 def uploaded_before(project: Project) -> bool:
@@ -170,9 +170,14 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
 
     def on_uploaded(app_id: str, cv_id: str) -> None:
         # bundle_id: what Intune detects the package by (see intune.macos.detection_body)
-        save_state(project, app_id=app_id, fingerprint=fingerprint, version=result.version,
-                   content_version=cv_id, pkg=result.pkg_path.name,
-                   bundle_id=result.primary_bundle.bundle_id if result.primary_bundle else result.pkg_identifier)
+        values = dict(app_id=app_id, fingerprint=fingerprint, version=result.version, content_version=cv_id,
+                      pkg=result.pkg_path.name,
+                      bundle_id=result.primary_bundle.bundle_id if result.primary_bundle else result.pkg_identifier)
+        try:        # the list of uploads is a record, never a reason to lose the state of this one
+            values["history"] = history_with(project, {**upload_entry(project, result, cv_id), "app_id": app_id})
+        except OSError as exc:
+            reporter.warn(f"the upload could not be added to the project's history ({exc})")
+        save_state(project, **values)
         saved["uploaded"] = app_id
 
     reporter.stage("publish", "start")

@@ -235,9 +235,9 @@
                   </div>
                   <p class="note small" x-show="importer.app.has_package">Intune doesn't hand the installer out, so the project starts without one.
                     <strong>Publish</strong> then updates metadata, scripts and assignments only. To upload a new version,
-                    choose the installer under <strong>Edit → 1 Source</strong>.</p>
-                  <p class="note small" x-show="!importer.app.has_package">This app has no package in Intune yet. Choose the installer under
-                    <strong>Edit → 1 Source</strong> before the first <strong>Publish</strong>.</p>
+                    give the project its installer with <strong>Update…</strong>.</p>
+                  <p class="note small" x-show="!importer.app.has_package">This app has no package in Intune yet. Give the project its installer
+                    with <strong>Update…</strong> before the first <strong>Publish</strong>.</p>
                   <div class="row">
                     <button @click="importBack()">Back</button>
                     <button class="primary push" :disabled="!importValid || importer.creating === true" @click="importCreate()">Import</button>
@@ -914,6 +914,17 @@
                   <dt x-show="detail.state?.imported">Imported</dt>
                   <dd x-show="detail.state?.imported" x-text="fmt.ago(detail.state?.imported?.at) + (detail.state?.updated ? '' : (detail.state?.pkg ? ' · in Intune: ' + detail.state.pkg : ''))"></dd>
                 </dl>
+                <table class="table" x-show="detail.uploads?.length > 0">
+                  <thead><tr><th>Uploaded to Intune</th><th>Content version</th><th>When</th><th></th></tr></thead>
+                  <tbody>
+                    <template x-for="(u, i) in (detail.uploads || [])" :key="u.content_version + '/' + u.at">
+                      <tr><td><span x-text="u.version"></span> <span class="pill ok" x-show="i === 0 && u.content_version === detail.state?.content_version">in Intune</span>
+                            <div class="mono small muted wrap" x-text="u.pkg"></div></td>
+                          <td x-text="u.content_version"></td><td x-text="fmt.ago(u.at)"></td>
+                          <td><span class="pill" x-show="u.kept" title="The package file is still in the project's dist/ folder">file kept</span></td></tr>
+                    </template>
+                  </tbody>
+                </table>
                 <table class="table" x-show="detail.dist?.length">
                   <thead><tr><th>Built package</th><th>Size</th><th>Built</th></tr></thead>
                   <tbody>

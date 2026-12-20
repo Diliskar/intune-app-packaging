@@ -165,7 +165,9 @@ macpackager inspect ~/Downloads/Firefox\ 134.0.dmg      # bundle id, version, ty
 macpackager init ~/Downloads/Firefox\ 134.0.dmg projects/firefox
 # edit projects/firefox/recipe.yaml: add files, scripts, Intune metadata, assignments
 macpackager build projects/firefox                      # -> projects/firefox/dist/Firefox-134.0.pkg
+macpackager publish projects/firefox --dry-run          # what a publish would change in Intune; changes nothing
 macpackager publish projects/firefox                    # build + upload + assign
+macpackager update projects/firefox ~/Downloads/Firefox\ 135.0.dmg   # a new installer version for the project
 macpackager apps                                        # list macOS PKG apps in the tenant
 macpackager import "Google Chrome" projects/chrome      # make a project from an app that is in Intune
 macpackager groups "Mac"                                # find group ids/names for assignments
@@ -182,7 +184,9 @@ of creating a duplicate:
   assignments…): it updates those without rebuilding or uploading. Use `--force-upload`
   to upload anyway.
 
-What was last uploaded is stored in `<project>/.macpackager-state.json`.
+What was last uploaded is stored in `<project>/.macpackager-state.json`, together with a
+list of every package uploaded from the project (version, content version, file name and
+checksum). The package files themselves stay in `<project>/dist/`.
 
 Before anything is built, created or uploaded, `publish` looks the assignment groups up in
 Entra ID:
@@ -205,6 +209,50 @@ as it is.
 
 See [examples/firefox/recipe.yaml](examples/firefox/recipe.yaml) for a full recipe.
 
+### See what a publish will change
+
+```sh
+macpackager publish projects/firefox --dry-run [--force-upload]
+```
+
+It reads the app and its assignments from Intune and prints what `publish` would do,
+without changing anything:
+
+- whether it creates a new app, uploads a new package (and why: changed inputs, nothing
+  uploaded from the project yet, `--force-upload`) or only updates metadata and assignments;
+- the app details that differ from what Intune has (name, description, minimum macOS,
+  scripts, icon…), with the value before and after;
+- the assignments: `+` new, `-` removed, `=` unchanged, `~` kept but its assignment filter is
+  dropped (recipes don't hold filters).
+
+Two things a publish does *not* do are said there, because they are easy to get wrong:
+
+- **A recipe without assignments leaves the app's assignments in Intune as they are.** It
+  does not remove them. To take an app away from everybody, remove the assignments in Intune.
+- **An Intune script that was removed from the recipe stays on the app.** Publish only sends
+  the scripts the recipe has.
+
+It also warns when the package in Intune is not the one the project uploaded last (somebody
+uploaded from another Mac, or in the portal).
+
+### Update an app with a new installer version
+
+```sh
+macpackager update projects/firefox ~/Downloads/Firefox\ 135.0.dmg [--copy] [--remove-old]
+macpackager publish projects/firefox
+```
+
+`update` opens the new installer, compares it with the package that is in Intune and makes
+it the project's installer. Files, scripts, Intune details and assignments stay as they
+are; only `source:` in the recipe changes (and `version:`, if the recipe sets one). The
+next `publish` builds it and uploads it as a new content version of the same app.
+
+- It warns when the installer has the same or an older version than the one in Intune, when
+  it is a different app (another bundle id), or when no app was found in it.
+- `--copy` puts the installer into the project's `source/` folder instead of referencing it
+  where it is. `--remove-old` deletes the previous installer if it is inside the project.
+- Doing the same by hand still works: change `source:` and `publish`.
+
 ### Import an app that is already in Intune
 
 For apps that were uploaded before this tool existed, in the portal or by a migration:
@@ -220,8 +268,9 @@ in Intune, and publishing the project unchanged sends Intune the values it alrea
 
 - **The installer does not come along.** Intune hands the package out to devices only. The
   recipe's `source:` names a file in the project's `source/` folder that isn't there yet.
-  Until it is, `publish` updates metadata, scripts and assignments. Put the installer
-  there (or point `source:` at it) and `publish` uploads it as a new version of the same app.
+  Until it is, `publish` updates metadata, scripts and assignments. Give it one with
+  `macpackager update` (or put the file there, or point `source:` at it) and `publish`
+  uploads it as a new version of the same app.
 - **What a recipe can't hold is listed as a warning**, at the import and again at the first
   publish: assignment filters, the intent `availableWithoutEnrollment`, targets other than
   groups, All users and All devices, and icons that are neither PNG nor JPEG. This matters
@@ -257,7 +306,19 @@ else the *Projects folder* setting, else `./projects` (see
   that was never uploaded).
 - **Project view:** source, payload, scripts, Intune settings, assignments and builds, plus
   the live state of the app in Intune when signed in. **Build** and **Publish** run as jobs;
-  the Activity panel shows the log, the build/publish stages and upload progress.
+  the Activity panel shows the log, the build/publish stages and upload progress. The
+  *Builds & uploads* card lists every package uploaded from the project.
+- **Publish** first opens a preview and changes nothing until you confirm it there: what
+  happens to the package (new app, new version with the version change, or untouched), which
+  app details differ from Intune, and the assignments marked *new*, *removed*, *stays* or
+  *changes*. Problems that would stop the publish are listed and disable the button. Signed
+  out, the preview can't compare: **Sign in to compare** signs in and opens it again. See
+  [See what a publish will change](#see-what-a-publish-will-change).
+- **Update…** (on every project that has an app in Intune) is the path for a new version:
+  drop or choose the new installer, see its version against the one in Intune and anything
+  worth checking (older, same version, a different app), choose whether to copy it into the
+  project and whether to delete the previous installer, then **Use this installer**. The
+  Publish preview opens next. Nothing changes in Intune before you publish there.
 - **Edit:** six tabs (Source, Payload, Scripts, Intune, Assignments, Signing). Scripts are
   edited in place. **Review & save** shows a diff of `recipe.yaml` and the scripts before
   anything is written; comments in the recipe are kept.
@@ -270,8 +331,8 @@ else the *Projects folder* setting, else `./projects` (see
   vendor pkg that is the bundles it declares, not every single file.
 - **Assignments:** groups are searched by name. When signed in, each row shows what the
   group holds (*12 users*, *dynamic device group*) and any problem from the check that
-  Publish runs (see [Usage](#usage)). **Publish** runs that check first: a group that can't
-  be resolved stops it, a warning is shown in the confirmation.
+  Publish runs (see [Usage](#usage)). The Publish preview runs that check too: a group that
+  can't be resolved stops it, a warning is shown with the assignment.
 - **+ New package:** choose or drop an installer, check the detected name, identifier,
   version and icon, create the project, then continue in the editor.
 - **Import from Intune…** lists the macOS PKG apps in the tenant (sign in first). An app that
@@ -279,7 +340,7 @@ else the *Projects folder* setting, else `./projects` (see
   doesn't fit into a recipe, asks for the name, folder and package identifier, and creates
   the project. It starts as *Installer missing*: see
   [Import an app that is already in Intune](#import-an-app-that-is-already-in-intune). To
-  ship a new version, choose the installer under **Edit → 1 Source**, save and **Publish**.
+  ship a new version, use **Update…** (or **Choose the installer…** in the Source card).
 
 It only listens on localhost. The printed link contains a one-time token for this run;
 other browser tabs or websites can't use the API without it. After updating macpackager,

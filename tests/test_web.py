@@ -683,6 +683,12 @@ class MacosApiTest(WebBase):
         demo = [i for i in self.client.get("/api/macos/projects").json() if i["name"] == "demo"][0]
         self.assertEqual((demo["status"], demo["app_id"], demo["version"]), ("published", new_id, "2.0.6"))
 
+        d = self.client.get("/api/macos/projects/demo").json()
+        self.assertEqual([(u["version"], u["content_version"], u["pkg"], u["kept"]) for u in d["uploads"]],
+                         [("2.0.6", "1", "Demo-2.0.6.pkg", True)])
+        self.assertNotIn("history", d["state"])
+        self.assertEqual(d["state"]["bundle_id"], "com.example.demo")
+
         # change a payload file -> "changed"
         (self.projects / "demo" / "files" / "pref.plist").write_text("<plist>new</plist>")
         demo = [i for i in self.client.get("/api/macos/projects").json() if i["name"] == "demo"][0]

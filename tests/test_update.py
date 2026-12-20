@@ -132,6 +132,10 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(load_state(updated)["version"], "2.0.5")     # what is in Intune is still on record
         with self.assertRaises(PackagingError):
             apply_update(updated, self.tmp / "nope.pkg")
+        with self.assertRaises(PackagingError) as cm:           # nothing to update to
+            apply_update(updated, new, copy=True)
+        self.assertEqual(str(cm.exception), "this is the installer the project already uses")
+        self.assertEqual(load_project(self.dir).source, new)
 
     def test_copy_move_replace_and_remove(self):
         project = self.project()

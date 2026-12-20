@@ -270,11 +270,39 @@ and uploads a new content version.
   be updated as a PKG app; bringing those over means creating a new app. Decided with the
   user (2026-12-20): no import for those types, because all apps are migrated once anyway.
 
+**Done (session 6): the publish preview, the guided Update… flow, the upload history.**
+- *Publish preview* (`plan.py`, `GET …/plan`, `publish --dry-run`). Publish no longer asks
+  "Continue?": it shows what it will do to the package, the app details and the
+  assignments, compared with Intune, and starts from that dialog. This is the "assignment
+  changes shown as a diff" item, widened to everything a publish touches, because the same
+  read of the app answers all three.
+- *Update…* (`update.py`, `POST …/update`, `macpackager update`): steps 1 and 2 above as one
+  path, ending in the publish preview (steps 3 and 4). Decisions:
+  - The recipe is changed when the installer is accepted ("Use this installer"), not when it
+    is published. Cancelling the preview leaves a project with a new installer and status
+    *Changed*, the same as Edit → Source → Save.
+  - The comparison is with the package in Intune (the state file's record of the last
+    upload or of the import), not with the installer file that happens to be on this Mac.
+  - Warnings (same or older version, another bundle id, no app in it) never block: the
+    admin may have a reason, and Intune offers no rule to mirror.
+  - The previous installer is kept unless the admin ticks its deletion.
+- *Upload history*: every upload is recorded in the state file with the checksum of the
+  package and the detection info of its build; the package files stay in `dist/`. The
+  project view lists them. This is the data a rollback needs.
+
 Still to do for phase 2:
-- A guided **Update…** flow (the steps above as one path: drop the new installer, see the
-  version change, publish). Today it is Edit → Source → Save → Publish.
-- Version history and rollback by keeping the previous dist pkg per version.
-- Assignment changes shown as a diff before they're applied.
+- **Rollback**: upload a kept package again as a new content version of the same app
+  (`macos.publish` with a `BuildResult` made from the history entry, after comparing the
+  file's checksum). Open before it is built: what happens on Macs that already have the
+  newer version. Intune detects by bundle id and version, so it will try to install the
+  older package there; whether macOS Installer then replaces a newer app depends on the
+  package (pkgbuild's default for a bundle is to upgrade only). That has to be tried on a
+  test Mac first, and the answer decides whether a rollback needs a differently built
+  package. `macpackager upload <project> dist/<old>.pkg` already does the upload by hand.
+- Two things a publish leaves alone, found while writing the preview and shown there. Whether
+  they should change is the user's decision (they change what a publish does to an app):
+  a recipe without assignments does not remove the app's assignments, and an Intune script
+  removed from the recipe is not removed from the app.
 - Optionally, *supersedence-like* behaviour: Intune has no macOS supersedence, so
   updating in place is the model.
 
@@ -284,7 +312,7 @@ Still to do for phase 2:
 |---|---|
 | **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
 | 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M5 done (section 5). |
-| 2 | Update existing apps, import from Intune (done), version history. |
+| 2 | Import from Intune, publish preview, guided update, upload history (all done); rollback still open. |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
 

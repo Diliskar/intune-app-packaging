@@ -212,7 +212,7 @@ The user confirmed on 2026-12-20 that the session 3 setup and sign-in work in th
 Which of the banner actions (switching method, Cancel) and the read-only environment
 fields were tried was not recorded, so treat those as unit-tested only until checked.
 
-Import from Intune has its own list in section 12.
+Import from Intune has its own list in section 12, the publish preview and Update… in section 13.
 
 ## 12. Import from Intune (phase 2, session 5)
 
@@ -230,7 +230,8 @@ Chrome against `tests/browser/serve_fake.py`, not the tenant.
       was not taken over; Build is disabled; **Publish** lists that note in its confirmation,
       sends metadata and assignments only, and the note is gone afterwards.
 - [x] Pretend Graph: **Edit → 1 Source → Upload…** a new pkg → Save → *Changed* → **Publish**
-      uploads a new content version to the same app → *Published*, new version.
+      uploads a new content version to the same app → *Published*, new version. (Since
+      session 6 the guided way is **Update…**, section 13.)
 - [x] Pretend Graph: an imported app is shown as **Open <project>** in the list; session expired
       while the list is open → sign-in prompt, list back after the sign-in; unsaved edits are
       asked about first; narrow window and light mode.
@@ -246,12 +247,57 @@ Chrome against `tests/browser/serve_fake.py`, not the tenant.
 - [ ] An app that was uploaded in the Intune portal (not by this tool): does its `fileName`
       match the vendor pkg, so that dropping the file into `source/` is enough?
 
-## 13. Still open in the tenant
+## 13. Publish preview, Update… and upload history (phase 2, session 6)
+
+Checked on 2026-12-20 in headless Chrome against the pretend Graph (`tests/browser/`), which
+now keeps what a publish sends, so the next preview has something to compare with. Against
+the tenant only the preview was run, read-only (below); nothing was published in session 6.
+- [x] **Publish** opens the preview instead of a confirm box. An imported, unchanged app:
+      *The package in Intune stays*, *No changes* in the app details, the assignments as
+      *stays*, and *changes* on the one whose assignment filter a publish drops.
+- [x] After editing the description and the assignments: the description before and after,
+      *new* and *removed* assignments (removed ones struck through), group names and what the
+      groups hold. After publishing, the same preview shows no changes.
+- [x] A new project: *A new app is created in Intune*, button **Create the app**.
+- [x] Session expired: the preview says it was not compared, the top bar switches to *Not
+      signed in*; **Sign in to compare** closes it, shows the sign-in banner, and the preview
+      opens again by itself after the sign-in.
+- [x] A package that was replaced from somewhere else is said in the preview (seen by
+      restarting the pretend Graph, which then knows another content version).
+- [x] **Update…** on a published project: drop a newer pkg → upload → inspect → *1.0 → 1.1,
+      newer* → **Use this installer** → the preview says *1.0 → 1.1* → **Upload and
+      publish** → *Published*, `source:` points at `source/<file>`.
+- [x] **Update…** with an older installer chosen on this Mac: *older* and the warning; **Copy
+      the installer into the project** is ticked because the project keeps its installer
+      inside; **Delete the previous installer** is offered; **Back** and **Cancel** change
+      nothing.
+- [x] An imported project: **Update…** and **Choose the installer…** (Source card) open the
+      same flow.
+- [x] *Builds & uploads* lists each upload with its content version; the newest is marked
+      *in Intune*.
+- [x] Light and dark mode, and a narrow window, for the preview and the compare step.
+- [x] Tenant, read-only (2026-12-20): `plan.publish_plan` for the three local projects with
+      the cached sign-in and a Graph client that refuses everything but reads. Rectangle,
+      Google Chrome and rectangle-test all compare clean: *metadata only*, no changes in the
+      app details (icon and scripts included), every assignment unchanged, group names
+      resolved, and the content version in Intune is the one on record. So the comparison
+      holds against real answers of `mobileApps/{id}` and `/assignments`.
+- [ ] Tenant: the same from the page (the preview dialog), and `publish --dry-run` as a
+      command (it signs in interactively if the cached sign-in has expired).
+- [ ] Tenant: Rectangle 2.0.5 → 2.0.6 with **Update…**, published from the preview; the app
+      shows 2.0.6 and installs on the test Mac.
+- [ ] Tenant: the preview for an app with an assignment filter, and for an app whose
+      description was changed in the portal.
+
+## 14. Still open in the tenant
 - [ ] A vendor pkg **with** an added file (re-wrapped; vendor signature is dropped).
 - [ ] A pkg without any `.app` (config-only): what Intune reports as installed.
 - [ ] `uninstall` intent, and `available` to All users / a user group.
 - [ ] An upload over 1 GB (upload-link renewal).
 - [ ] Signing with a real Developer ID Installer certificate.
+- [ ] Before a rollback is built: upload an older package to an app whose newer version is
+      on the test Mac (`macpackager upload <project> dist/<old>.pkg`), and see what Intune and
+      the Mac do.
 
 ## If something fails
 Re-run the step with `-v` (CLI) or copy the Activity panel (web UI) and send the full output. The Graph error code and message

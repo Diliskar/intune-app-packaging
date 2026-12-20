@@ -125,6 +125,8 @@ def apply_update(project: Project, installer: Path, *, copy: bool = False, move:
     if not installer.exists():
         raise PackagingError(f"installer not found: {installer}")
     base, old = project.base_dir, project.source
+    if old.exists() and old.resolve() == installer:
+        raise PackagingError("this is the installer the project already uses")
     if copy or move:
         target = base / "source" / installer.name
         if target.resolve() != installer:

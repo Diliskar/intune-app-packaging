@@ -15,7 +15,7 @@ from macpackager.intune import content, graph as graph_mod, groups, macos  # noq
 from macpackager.intune.graph import GraphError  # noqa: E402
 from macpackager.project import Assignment, load_project  # noqa: E402
 from macpackager.sources import BundleInfo  # noqa: E402
-from macpackager.state import load_state, package_fingerprint  # noqa: E402
+from macpackager.state import load_state, package_fingerprint, save_state  # noqa: E402
 from macpackager.util import PackagingError  # noqa: E402
 
 APP = "3f0f2c6f-2d77-4d07-9f2a-09128b965c22"
@@ -184,6 +184,43 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(stages, [("build", "start"), ("build", "done"), ("publish", "start"), ("publish", "done")])
         self.assertEqual({e.stage for e in events if e.kind == "progress"}, {"encrypting", "uploading"})
 
+
+    def test_every_upload_is_kept_in_the_history(self, _put):
+        import hashlib
+        from macpackager.state import upload_history
+        d = project_dir(self.tmp)
+        g = FakeGraph()
+
+        def build(project, out_dir, **kw):              # what the builder does: the package lands in dist/
+            out_dir.mkdir(parents=True, exist_ok=True)
+            built = fake_build(self.tmp)
+            built.pkg_path = out_dir / f"Demo-{version}.pkg"
+            built.pkg_path.write_bytes(payload)
+            built.version = version
+            return built
+
+        with mock.patch.object(workflow, "build", side_effect=build):
+            version, payload = "2.0.6", b"x" * 1000
+            workflow.publish_project(load_project(d), g, progress=lambda m: None)
+            workflow.publish_project(load_project(d), g, progress=lambda m: None)                 # metadata only
+            version, payload = "2.0.7", b"y" * 1200
+            workflow.publish_project(load_project(d), g, progress=lambda m: None, force_upload=True)
+        project = load_project(d)
+        history = upload_history(project)                # newest first
+        self.assertEqual([(e["version"], e["pkg"], e["size"], e["kept"], e["app_id"]) for e in history],
+                         [("2.0.7", "Demo-2.0.7.pkg", 1200, True, APP), ("2.0.6", "Demo-2.0.6.pkg", 1000, True, APP)])
+        self.assertEqual(history[1]["sha256"], hashlib.sha256(b"x" * 1000).hexdigest())
+        self.assertEqual((history[0]["bundles"], history[0]["pkg_identifier"], history[0]["source"]),
+                         ([{"bundle_id": "com.example.demo", "version": "2.0.6", "install_path": "/Applications/Demo.app"}],
+                          "com.example.pkg.demo", "x.pkg"))
+        self.assertEqual(history[0]["content_version"], load_state(project)["content_version"])
+        self.assertEqual(load_state(project)["bundle_id"], "com.example.demo")
+        # a package file that is gone, or was built again with other content, is not "kept"
+        (d / "dist" / "Demo-2.0.6.pkg").unlink()
+        (d / "dist" / "Demo-2.0.7.pkg").write_bytes(b"rebuilt")
+        self.assertEqual([e["kept"] for e in upload_history(project)], [False, False])
+        save_state(project, history="broken")
+        self.assertEqual(upload_history(project), [])
 
     def test_failed_assignment_after_create_keeps_app_id(self, _put):
         """The app exists in Intune once created: a later failure must not lose its id (duplicate apps)."""
