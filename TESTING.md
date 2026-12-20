@@ -303,6 +303,9 @@ Rectangle through **Update…** (all below).
       assignments removed → the preview shows the script row as removed, the three assignments
       as *removed* under a highlighted heading, and a warning; the publish log says *removed
       all 3 assignment(s)*; the next preview shows nothing left to change.
+- [x] Tenant, read-only (2026-12-20): Intune keeps the content versions of an app. Rectangle
+      lists 1 to 7 under `…/microsoft.graph.macOSPkgApp/contentVersions`, each with its file
+      in state `commitFileSuccess`; Chrome lists its one. Bears on rollback (PLAN.md section 6).
 - [ ] Tenant: a real publish from this tool that removes a script or the last assignment (the
       probe sent the same requests by hand; the tool's own path is unit-tested only).
 - [ ] Tenant: `publish --dry-run` as a command (it signs in interactively if the cached
@@ -317,9 +320,10 @@ Rectangle through **Update…** (all below).
 - [ ] `uninstall` intent, and `available` to All users / a user group.
 - [ ] An upload over 1 GB (upload-link renewal).
 - [ ] Signing with a real Developer ID Installer certificate.
-- [ ] Before a rollback is built: upload an older package to an app whose newer version is
-      on the test Mac (`macpackager upload <project> dist/<old>.pkg`), and see what Intune and
-      the Mac do.
+- [ ] Before a rollback is built (it is to be decided, PLAN.md section 6): upload an older
+      package to an app whose newer version is on the test Mac (`macpackager upload <project>
+      dist/<old>.pkg`), and see what Intune and the Mac do. Also untried: setting
+      `committedContentVersion` back to an earlier content version, and deleting one.
 
 ## If something fails
 Re-run the step with `-v` (CLI) or copy the Activity panel (web UI) and send the full output. The Graph error code and message

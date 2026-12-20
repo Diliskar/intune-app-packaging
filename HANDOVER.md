@@ -12,8 +12,7 @@ Session 4 built M5 (polish): the group check before publishing, error states, an
 payload tree. Sessions 1–4 are on `main` and pushed. M5 is confirmed in the browser (headless
 Chrome) and with two real publishes to the test tenant.
 Session 5 started phase 2 with **Import from Intune** (engine, `macpackager import`, API and
-page), committed on the branch `feature/import-from-intune`; `git log main..` says whether it
-is merged and pushed yet. It is confirmed by unit tests, in headless Chrome against the
+page), merged into `main` and pushed. It is confirmed by unit tests, in headless Chrome against the
 pretend Graph, and against the tenant: an import read-only, and **one real Publish of an
 imported, unchanged project, which changed nothing in Intune** (TESTING.md section 12).
 Session 6 built most of the rest of phase 2: the **Publish preview** (what a publish will
@@ -24,9 +23,12 @@ against the tenant: the preview read-only, and **one real update of Rectangle (2
 through Update… in the page** (TESTING.md section 13).
 After that, on the user's decision, **a publish also takes away**: a recipe without
 assignments removes the app's assignments, and an Intune script that left the recipe is
-removed from the app. That is on the branch `feature/publish-removes`; `git log main..` says
-whether it is merged yet. What Graph does with both was tried on a throwaway app first.
-**Next: the user's look at it, the remaining tenant checks, then rollback.**
+removed from the app. What Graph does with both was tried on a throwaway app first. That is
+merged into `main` and pushed as well (`7601e55`).
+**Everything of session 6 is on `main`.** Rollback is not built: the user decided on
+2026-12-20 to decide it later, and brought up keeping the latest x versions in Intune as a
+possible form of it (see "Next").
+**Next: the user's look at it and the remaining tenant checks.**
 
 ## What this is
 
@@ -350,12 +352,11 @@ logic in the API layer.
 
 ## Start of the next session
 
-1. Sessions 1–5 and the first part of session 6 are on `main`, pushed to `origin`. Each piece
-   of work used a short-lived feature branch, merged into `main` and pushed at the user's
-   request. The last part of session 6 ("a publish also takes away") is on
-   `feature/publish-removes`: check `git status` and `git log main..` first. The local
-   branches `feature/web-ui`, `feature/m5-polish`, `feature/import-from-intune` and
-   `feature/phase2-update` are fully merged and can be deleted.
+1. Sessions 1–6 are on `main`, pushed to `origin`. Each piece of work used a short-lived
+   feature branch, merged into `main` and pushed at the user's request (session 6: two
+   branches, both merged the same day). Check `git status` and `git log main..` first. The
+   local branches `feature/web-ui`, `feature/m5-polish`, `feature/import-from-intune`,
+   `feature/phase2-update` and `feature/publish-removes` are fully merged and can be deleted.
 2. `uv sync`, then `uv run python -m unittest discover -s tests` (196 tests, ~14 s).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
@@ -498,24 +499,33 @@ Alpine pitfalls hit in this session (keep in mind):
    toasts at the top, the import view, the publish preview and the Update… screen are matters
    of taste as much as of function. One thing seen in session 6: two stacked toasts reach
    down over the project's buttons (Edit, Update…, Build, Publish) for a few seconds.
-2. Merge `feature/publish-removes` into `main` and push, when the user says so (if
-   `git log main..` still shows it).
-3. Session 6 against the tenant, what is left (TESTING.md section 13): a publish that removes
+2. Session 6 against the tenant, what is left (TESTING.md section 13): a publish that removes
    a script or the last assignment through the tool itself (a throwaway app; ask first), and
    a look at the test Mac for Rectangle 2.0.6.
-4. Import against the real tenant, what is left (TESTING.md section 12): a Publish with a
+3. Import against the real tenant, what is left (TESTING.md section 12): a Publish with a
    change, a new installer on an imported app, and the import from the page. Ask before
    publishing; note that the API refuses an app that already belongs to a project (import
    with the CLI into a folder outside the projects folder, as in session 5, or move the
    existing project away first).
-5. Worth a thought now that an empty list removes: a recipe that names an existing app and
+4. Worth a thought now that an empty list removes: a recipe that names an existing app and
    has no assignments yet (an appId typed by hand, an import where none fit) un-deploys that
    app at its first publish. The preview and the log say so; the CLI has no preview unless
    `--dry-run` is used.
-6. **Rollback** (PLAN.md section 6): the history holds what it needs. Before building it, try
-   on the test Mac what an older package does to a Mac that has the newer version
-   (TESTING.md section 14).
-7. Open checks, none blocking: projects in a real synced OneDrive/SharePoint folder (OneDrive
+5. **Rollback: to be decided later** (user, 2026-12-20). Don't build it before the user has
+   said how it should work. What is on the table (PLAN.md section 6):
+   - The user's idea: always keep the latest x versions in Intune. What "keep" should mean
+     was not spelled out; ask. A fact that bears on it, read from the tenant on 2026-12-20:
+     Intune keeps every content version of an app (Rectangle lists 1 to 7, each with its
+     committed file; only `committedContentVersion` says which one is served). So the older
+     packages are already there, and nothing prunes them.
+   - Two ways a rollback could work: upload a kept package from `dist/` again (the upload
+     history has what that needs), or point `committedContentVersion` back at an earlier
+     content version and patch the detection info to match. The second needs no upload and
+     no local file, but whether Intune accepts it is untried.
+   - Open either way: what a Mac that already has the newer version does with the older
+     package (TESTING.md section 14). And for "keep x": whether old content versions can be
+     deleted at all (untried).
+6. Open checks, none blocking: projects in a real synced OneDrive/SharePoint folder (OneDrive
    is not installed on this Mac, so it needs the user's other machine), and the list in
    TESTING.md section 14.
 
@@ -570,5 +580,5 @@ Loose ends:
 
 ## Later (phase 2+)
 
-Rollback to an earlier upload; notarisation; shellcheck and script templates; categories;
+Rollback to an earlier upload (to be decided, see "Next"); notarisation; shellcheck and script templates; categories;
 batch "update all"; Windows. See `PLAN.md` sections 6 and 7.

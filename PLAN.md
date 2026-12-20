@@ -291,14 +291,28 @@ and uploads a new content version.
   project view lists them. This is the data a rollback needs.
 
 Still to do for phase 2:
-- **Rollback**: upload a kept package again as a new content version of the same app
-  (`macos.publish` with a `BuildResult` made from the history entry, after comparing the
-  file's checksum). Open before it is built: what happens on Macs that already have the
-  newer version. Intune detects by bundle id and version, so it will try to install the
-  older package there; whether macOS Installer then replaces a newer app depends on the
-  package (pkgbuild's default for a bundle is to upgrade only). That has to be tried on a
-  test Mac first, and the answer decides whether a rollback needs a differently built
-  package. `macpackager upload <project> dist/<old>.pkg` already does the upload by hand.
+- **Rollback: to be decided later** (user, 2026-12-20), so nothing of it is built. The
+  options as they stand:
+  - *Upload again.* Upload a kept package from `dist/` as a new content version of the same
+    app (`macos.publish` with a `BuildResult` made from the history entry, after comparing
+    the file's checksum). `macpackager upload <project> dist/<old>.pkg` already does that
+    by hand.
+  - *Switch back.* Intune keeps every content version of an app: read from the tenant on
+    2026-12-20, Rectangle lists versions 1 to 7, each with its committed file, and
+    `committedContentVersion` names the one that is served. A rollback could set that back
+    to an earlier version and patch the detection info (`primaryBundleVersion`,
+    `includedApps`, `fileName`) to match, without an upload or a local file. Whether Intune
+    accepts an older `committedContentVersion` is untried.
+  - *Keep the latest x versions in Intune* (the user's idea, not specified further). With the
+    finding above this could mean: treat the last x content versions as the ones a rollback
+    offers, and delete older ones. Today nothing is deleted, so they pile up in Intune;
+    whether a content version can be deleted is untried. It could also mean something else
+    (separate apps per version, say): ask before designing.
+  - Open in every case: what happens on Macs that already have the newer version. Intune
+    detects by bundle id and version, so it will try to install the older package there;
+    whether macOS Installer then replaces a newer app depends on the package (pkgbuild's
+    default for a bundle is to upgrade only). That has to be tried on a test Mac first, and
+    the answer decides whether a rollback needs a differently built package.
 - **Decided (user, 2026-12-20) and built: the recipe also takes away.** Until then a recipe
   without assignments left the app's assignments alone, and an Intune script removed from
   the recipe stayed on the app. Now a publish removes both. Tried on a throwaway app in the
@@ -316,7 +330,7 @@ Still to do for phase 2:
 |---|---|
 | **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
 | 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M5 done (section 5). |
-| 2 | Import from Intune, publish preview, guided update, upload history (all done); rollback still open. |
+| 2 | Import from Intune, publish preview, guided update, upload history (all done); rollback to be decided. |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
 
