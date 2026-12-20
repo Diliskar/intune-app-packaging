@@ -234,8 +234,12 @@ Chrome against `tests/browser/serve_fake.py`, not the tenant.
 - [x] Pretend Graph: an imported app is shown as **Open <project>** in the list; session expired
       while the list is open → sign-in prompt, list back after the sign-in; unsaved edits are
       asked about first; narrow window and light mode.
-- [ ] Tenant: **Publish** of an imported project without changes (expect: nothing differs in
-      Intune afterwards, `lastModifiedDateTime` aside), then with a changed description.
+- [x] Tenant: **Publish** of an imported project without changes (2026-12-20, with the CLI:
+      Rectangle imported into a scratch folder, `macpackager publish`). It sent metadata and the
+      2 assignments. The app and its assignments were read before and after: of 33 properties
+      (icon, both scripts, assignment ids included) only `lastModifiedDateTime` differs;
+      content version 6 and version 2.0.5 unchanged.
+- [ ] Tenant: the same with a changed description, and from the page instead of the CLI.
 - [ ] Tenant: an imported app with a new installer → new content version on the same app,
       installs on the test Mac.
 - [ ] Tenant: an app with an assignment filter, to see the warning with real data.

@@ -12,10 +12,11 @@ Session 4 built M5 (polish): the group check before publishing, error states, an
 payload tree. Sessions 1–4 are on `main` and pushed. M5 is confirmed in the browser (headless
 Chrome) and with two real publishes to the test tenant.
 Session 5 started phase 2 with **Import from Intune** (engine, `macpackager import`, API and
-page), on the branch `feature/import-from-intune`; `git log` and `git status` say whether it
-is committed and merged yet. It is confirmed by unit tests, in headless Chrome against the
-pretend Graph, and read-only against the tenant; **no publish from an imported project has
-gone to the real tenant yet** (TESTING.md section 12). **Next: the rest of phase 2.**
+page), committed on the branch `feature/import-from-intune`; `git log main..` says whether it
+is merged and pushed yet. It is confirmed by unit tests, in headless Chrome against the
+pretend Graph, and against the tenant: an import read-only, and **one real Publish of an
+imported, unchanged project, which changed nothing in Intune** (TESTING.md section 12).
+**Next: the rest of phase 2.**
 
 ## What this is
 
@@ -82,9 +83,17 @@ the time and asked Claude to).
   Publish without the installer (metadata and assignments), then a new installer uploaded as
   a new content version of the same app. The user has not looked at it yet.
 
+- Session 5, real tenant: **an imported project published unchanged** (with the user's go-ahead;
+  CLI, Rectangle imported into a scratch folder outside the projects folder). Metadata and the
+  two assignments were sent; the app and its assignments read before and after differ in
+  `lastModifiedDateTime` only (33 properties, icon and scripts included). So the round trip
+  holds against the real Graph, not just the fake one. `projects/rectangle` was not touched
+  and still matches Intune (content version 6).
+
 Not yet verified:
-- A Publish from an imported project against the real tenant (expected to change nothing when
-  the project is unchanged: that is what the round-trip test asserts, against a fake Graph).
+- Import: a Publish with a change (description) and a new installer on an imported app against
+  the real tenant, and the import from the page against the real tenant (the page was driven
+  against the pretend Graph only).
 - Uploads over 1 GB that run long enough to need the upload link renewed (`renewUpload`).
 - Re-wrapping a vendor pkg *with* added files on a live tenant (unit-tested only).
 - Detection for a pkg without any `.app` (falls back to the pkg identifier).
@@ -401,11 +410,12 @@ Alpine pitfalls hit in this session (keep in mind):
 
 1. Let the user look at M5 and at Import from Intune once; the payload tree, the toasts at the
    top and the import view are matters of taste as much as of function.
-2. Import against the real tenant (TESTING.md section 12): a Publish from an imported project,
-   unchanged and then with a change, and a new installer on an imported app. Ask before
-   publishing; Rectangle or Chrome imported into a second folder would do, but note that the
-   API refuses an app that already belongs to a project (import with the CLI into a folder
-   outside the projects folder, or move the existing project away first).
+2. Import against the real tenant, what is left (TESTING.md section 12): a Publish with a
+   change, a new installer on an imported app, and the import from the page. The unchanged
+   Publish is done. Ask before publishing; Rectangle or Chrome imported into a second folder
+   would do, but note that the API refuses an app that already belongs to a project (import
+   with the CLI into a folder outside the projects folder, as in session 5, or move the
+   existing project away first).
 3. Open checks, none blocking: projects in a real synced OneDrive/SharePoint folder (OneDrive
    is not installed on this Mac, so it needs the user's other machine), and the list in
    TESTING.md section 13.
