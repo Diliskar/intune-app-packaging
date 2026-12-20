@@ -1,10 +1,12 @@
 # Handover — macpackager
 
-Status at the end of session 2 (2026-12-16). Read this first, then `PLAN.md`
-(design and roadmap, web UI in section 5) and `README.md` (usage).
+Status at the end of session 3 (2026-12-20). Read this first, then `PLAN.md`
+(design and roadmap, web UI in section 5) and `README.md` (setup and usage).
 
 Session 1 built the engine and CLI (phase 1a). Session 2 built the local web UI
-(phase 1b, milestones M0–M4) on the branch `feature/web-ui`; M5 (polish) is next.
+(phase 1b, milestones M0–M4). Session 3 moved the Intune connection from environment
+variables into the config file and the Settings dialog, and added browser sign-in.
+Everything is on `main` and pushed. M5 (polish) is next.
 
 ## What this is
 
@@ -37,6 +39,11 @@ Confirmed live in the test tenant:
   `projects/rectangle-test` (app `3469b2e9-…` in the test tenant; delete it when done).
   The first publish hit "Available intent does not support the AllDevices VirtualGroup"
   at /assign, which exposed the lost-appId bug fixed in 28a31a9; after the fix it published.
+- Session 3 (2026-12-20): the user confirmed that the new setup (Intune connection in
+  Settings / config file) and sign-in work in the tenant. Not recorded in detail: whether
+  the banner actions (**Use a code instead**, **Use the browser instead**, **Cancel**) and
+  the read-only environment-variable fields were tried. Those are covered by unit tests
+  and by a run against real MSAL with a made-up client id (timeout, cancel, result page).
 
 Not yet verified:
 - Uploads over 1 GB that run long enough to need the upload link renewed (`renewUpload`).
@@ -59,19 +66,24 @@ Not yet verified:
   python-multipart; dev group: httpx (FastAPI's TestClient).
 - No Homebrew. macOS has no `timeout` command; to guard against hanging tests, use
   `faulthandler.dump_traceback_later`.
-- Auth: environment variables `MACPKG_TENANT_ID` and `MACPKG_CLIENT_ID` (plus an optional
-  `MACPKG_CLIENT_SECRET`), set in the user's shell, not stored anywhere in the repo.
-  Device-code sign-in; the token cache is `~/.config/macpackager/msal_cache.json`.
-  Publishing against the tenant is done by the user.
-- The global config (signing) is `~/.config/macpackager/config.yaml`; it can be
-  overridden with the `MACPKG_CONFIG` environment variable.
+- Auth: tenant, client id and sign-in method are in the `intune:` section of the global
+  config (set in the web UI's Settings or with `macpackager config intune`). The environment
+  variables `MACPKG_TENANT_ID`, `MACPKG_CLIENT_ID` and `MACPKG_SIGN_IN` override the file;
+  `MACPKG_CLIENT_SECRET` (app-only auth) is environment only and never written to disk.
+  Sign-in is `browser` (default: auth code + PKCE via MSAL's loopback listener, needs the
+  redirect URI `http://localhost` on the app registration) or `device_code`. The token cache
+  is `~/.config/macpackager/msal_cache.json`. Publishing against the tenant is done by the user.
+  Setup steps for a new Mac or tenant: README, "Setup".
+- The global config (signing, identifier prefix, Intune connection) is
+  `~/.config/macpackager/config.yaml`; it can be overridden with the `MACPKG_CONFIG`
+  environment variable.
 - Git: `main`, remote `origin` = github.com/Diliskar/intune-app-packaging.
   `projects/` (real app recipes with tenant group and app IDs) is git-ignored on
   purpose. Local projects: `projects/rectangle`, `projects/chrome`.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 74 tests, ~9 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 88 tests, ~9 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -82,11 +94,11 @@ uv run macpackager ui
 | `macpackager/sources.py` | Opens a dmg (mounts it), app or pkg (`pkgutil --expand`); reads bundle id/version from Info.plist or PackageInfo; extracts the icon |
 | `macpackager/builder.py` | Staging root, extra files, pkg scripts, `pkgbuild` (non-relocatable, root:wheel) → `productbuild`; passthrough; strips quarantine; checks the signing identity |
 | `macpackager/project.py` | `recipe.yaml` model and validation |
-| `macpackager/config.py` | Global config (signing, `identifier_prefix`); signing precedence (CLI > recipe > global default); `projects_dir()` |
+| `macpackager/config.py` | Global config (signing, `identifier_prefix`, `intune`); signing precedence (CLI > recipe > global default); `resolve_intune()` (environment > file); `projects_dir()` |
 | `macpackager/scaffold.py` | New projects: `inspect_installer` (detect + suggest), `create_project` (commented template, YAML-safe), `suggested_prefix` |
 | `macpackager/state.py` | `<project>/.macpackager-state.json`: fingerprint of the package inputs, used to skip unchanged uploads |
 | `macpackager/progress.py` | Progress bar pinned below the logs (`echo()`, `BarAwareHandler`) |
-| `macpackager/intune/auth.py` | MSAL device code / client credentials |
+| `macpackager/intune/auth.py` | MSAL `TokenProvider`: browser (loopback) or device code sign-in, both cancellable; client credentials; `from_config()` |
 | `macpackager/intune/graph.py` | Graph client (beta), retries on 429/5xx |
 | `macpackager/intune/encrypt.py` | Intune encryption, ProfileVersion1 |
 | `macpackager/events.py` | `Reporter`: log lines, byte progress tasks, stages. `CliReporter` (terminal bars), `EventReporter` (structured events for SSE) |
@@ -94,10 +106,10 @@ uv run macpackager ui
 | `macpackager/recipe_io.py` | Writes `recipe.yaml` with ruamel round-trip (comments kept), validates before replacing; `save_recipe`, `render_recipe`, `set_app_id` |
 | `macpackager/intune/content.py` | Platform-neutral: content version + encrypt + blob upload + commit, `assign`, `search_groups`, `group_names`, `portal_url` |
 | `macpackager/intune/macos.py` | `macOSPkgApp`: metadata/detection bodies, `publish()`, `update_metadata()`, `list_pkg_apps()` |
-| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `groups`, `ui`, `config show|signing|prefix` |
+| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish`, `upload`, `apps`, `groups`, `ui`, `config show|signing|prefix|intune` |
 | `macpackager/web/app.py` | FastAPI app factory + security middleware (Host check, per-launch token → cookie, CSRF header) |
 | `macpackager/web/jobs.py` | `JobManager`: one worker thread, per-job event buffer, `macpackager` log capture |
-| `macpackager/web/auth.py` | `AuthService`: silent tokens for API calls, device code only inside jobs (`device_code` event) |
+| `macpackager/web/auth.py` | `AuthService`: silent tokens for API calls, interactive sign-in only inside jobs (`browser_signin` / `device_code` / `signin_end` events), `cancel_signin()`, `reset()` when the Intune settings change |
 | `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=`; M4: `POST /incoming` (upload without project), `POST /inspect` (job), `GET /incoming/{id}/icon`, `POST /projects` (create) |
 | `macpackager/web/api_common.py` | `/api/info`, `/api/auth/*`, `/api/groups`, `/api/jobs` (+ SSE), `/api/settings`, `/api/fs/browse` |
 | `macpackager/web/server.py` | `macpackager ui`: binds 127.0.0.1, prints/opens the tokenised URL |
@@ -136,20 +148,42 @@ logic in the API layer.
 - **Progress output:** while a bar is active, all output must go through
   `progress.echo()`. The UI will need the same events, for example streamed as
   server-sent events.
+- **The client secret is never written to disk.** `MACPKG_CLIENT_SECRET` is environment
+  only; `save_config` has no field for it and a test checks the file.
+- **Environment beats the config file** for tenant, client id and sign-in method
+  (`config.resolve_intune`). The Settings dialog shows such a field read-only and sends the
+  stored value back unchanged, so saving never copies an environment value into the file.
+- **Browser sign-in can't be interrupted inside MSAL** (`acquire_token_interactive` blocks
+  until the redirect or the timeout). `TokenProvider._browser_flow` runs it on a helper
+  thread and waits on a cancel event; after a cancel the abandoned loopback listener just
+  times out (5 min). Don't call it directly on the job worker: one stuck sign-in would
+  block every build and publish.
+- **Always pass `prompt="select_account"`** for browser sign-in. Without it the browser's
+  current Microsoft session is used silently, which is often not the admin account.
+- **The token cache can hold accounts of another tenant or app registration** (shared file,
+  environment overrides). `TokenProvider._silent` tries every account instead of the first,
+  and a tenant or client id change in Settings signs out.
+- **Tests must stay off the real `~/.config/macpackager`.** `TokenProvider` resolves
+  `CACHE_PATH` at call time so tests can patch it; web tests use `clean_env()` to drop the
+  developer's own `MACPKG_*` variables. To try the UI by hand without touching the real
+  token cache or opening browser tabs, start it with `HOME=<tmp dir>
+  MACPKG_CONFIG=<tmp>/config.yaml BROWSER=/usr/bin/true .venv/bin/macpackager ui --no-browser`.
 
 ## Start of the next session
 
-1. `git checkout feature/web-ui`: all of session 2 is there. **Not pushed, no PR yet**
-   (`git log --oneline main..feature/web-ui`); ask the user whether to push and open a PR.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (76 tests, ~9 s).
+1. Work is on `main`, pushed to `origin` (the old `feature/web-ui` branch is fully merged).
+   Session 3 used a short-lived feature branch, merged into `main` and pushed at the
+   user's request.
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (88 tests, ~9 s).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
    (`web/api_common.py`) and `EXPECTED_API_VERSION` (`web/static/app.js`) together when
    endpoints change, so an outdated server shows a restart banner.
-4. No browser automation is available to Claude here: frontend changes are checked with
-   the jsc tests (`tests/test_web_js.py`) and then by the user in the browser.
+4. No browser automation is available to Claude here (no Chrome, no Node): frontend
+   changes are checked with the jsc tests (`tests/test_web_js.py`), the API on a live
+   server with `curl`, and then by the user in the browser.
 
-## Web UI: what exists (phase 1b, M0–M4)
+## Web UI: what exists (phase 1b, M0–M4, plus session 3)
 
 Decisions (PLAN.md section 5): Alpine.js 3.14.9 vendored (no Node, no build step),
 FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholder).
@@ -162,7 +196,7 @@ FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholde
 - **Backend (M1):** `macpackager ui`; security = Host allow-list + per-launch token →
   HttpOnly SameSite=Strict cookie + `X-Macpackager` header/Origin check on writes; one
   worker thread for jobs, SSE with replay (`Last-Event-ID`); API calls only use silent
-  tokens (401 `not_signed_in`), device-code sign-in only inside jobs (`device_code` event).
+  tokens (401 `not_signed_in`), interactive sign-in only inside jobs (events on the job stream).
 - **Project list + view + Build/Publish (M2):** status new/published/changed/problem from
   the package fingerprint (cached by size+mtime), six read-only sections, live Intune
   state, job console with stages, progress bars and device-code banner.
@@ -176,6 +210,19 @@ FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholde
 - **Publish robustness (after M4):** the appId and upload state are saved as soon as the
   app is created / the package is committed, so a failing later step (e.g. `/assign`)
   can't cause a duplicate app; `available` + `allDevices` is rejected by recipe validation.
+- **Intune connection and sign-in (session 3, API_VERSION 6):**
+  - Config: `intune: {tenant_id, client_id, sign_in}` in `config.yaml`; `macpackager config
+    intune`; `config show` lists the effective values and their source.
+  - Settings dialog: "Intune connection" block. `PUT /api/settings` with `intune` validates,
+    saves and calls `AuthService.reset()`, so the next request builds a new provider (no
+    restart). `GET /api/settings` returns the stored values plus `env` (overrides) and
+    `app_only`.
+  - Sign-in: `POST /api/auth/signin` takes an optional `{method}`; asking for a method
+    replaces a sign-in that is still waiting. `POST /api/auth/cancel` ends a waiting sign-in
+    (also one that a publish job started). Job events: `browser_signin`, `device_code`,
+    `signin_end`; the page shows one banner for either method.
+  - The method switch in the banner is only offered for sign-in jobs. For a publish job whose
+    token expired, only **Cancel** is shown, because switching would fail that job.
 
 Alpine pitfalls hit in this session (keep in mind):
 - `Alpine.raw()` in computed state hides reads, so it never updates (test guards it).
@@ -204,6 +251,12 @@ Alpine pitfalls hit in this session (keep in mind):
 4. **Docs:** keep README/TESTING in sync with whatever M5 changes.
 
 Loose ends:
+- Sign-in: a waiting browser sign-in holds the single job worker for up to 5 minutes unless
+  cancelled (device code did the same for 15). A cancelled browser sign-in leaves its
+  loopback listener open until that timeout. MSAL logs the full authorize URL at INFO to
+  the terminal; harmless (no secret in it), but noisy.
+- A sign-in banner that says how long is left, and a "session expired, sign in again"
+  state for a publish job, would fit M5's error-states item.
 - Starlette warns that `httpx` is deprecated for its TestClient (suggests `httpx2`). It
   still works; the user decided to keep `httpx` for now.
 - Test tenant cleanup: the wizard-created `rectangle-test` app (`3469b2e9-…`) and

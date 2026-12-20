@@ -9,8 +9,9 @@ Optional second test: **Google Chrome enterprise PKG** (~250 MB). It checks vend
 passthrough and a large upload split into many blocks.
 
 ## 0. Prerequisites
-- App registration as described in README.md: public client flows on, delegated
-  `DeviceManagementApps.ReadWrite.All` + `Group.Read.All` with admin consent.
+- App registration as described in README.md (Setup, step 2): redirect URI
+  `http://localhost` for browser sign-in (or public client flows on for device code),
+  delegated `DeviceManagementApps.ReadWrite.All` + `Group.Read.All` with admin consent.
 - Your account has the Intune Administrator role (or another role that can manage apps).
 - A test Entra group, e.g. **"Mac - macpackager test"**, containing a test Mac
   (or its user) that is enrolled in Intune. Use a dedicated group, because publishing
@@ -20,16 +21,20 @@ passthrough and a large upload split into many blocks.
 ```sh
 cd ~/projects/intune-app-packaging
 uv sync && source .venv/bin/activate   # or prefix commands with `uv run`
-export MACPKG_TENANT_ID=<tenant>.onmicrosoft.com
-export MACPKG_CLIENT_ID=<application-id>
+macpackager config intune --tenant <tenant>.onmicrosoft.com --client-id <application-id>
 ```
+(Or set them in the web UI under Settings, or export `MACPKG_TENANT_ID` / `MACPKG_CLIENT_ID`.)
+Browser sign-in needs the redirect URI `http://localhost` on the app registration; without
+it, use `macpackager config intune --sign-in device_code`.
 
 ## 2. Sign-in check
 ```sh
 macpackager apps
 ```
-Follow the device-code prompt. Expected result: an empty list, or your existing macOS PKG apps.
-The token is cached, so later commands won't prompt again.
+The browser opens the Microsoft sign-in page (or, with `sign_in: device_code`, a code is
+printed to enter at microsoft.com/devicelogin). Expected result: an empty list, or your
+existing macOS PKG apps. The token is cached, so later commands won't prompt again.
+`macpackager config show` lists the tenant, client id and sign-in method in use.
 
 ## 3. Inspect the installer
 Download the latest DMG from https://github.com/rxhanson/Rectangle/releases, then:
@@ -117,9 +122,17 @@ macpackager -v publish projects/chrome
 ```sh
 uv run macpackager ui
 ```
-Session 2 checked all of these in the test tenant:
+Session 2 checked all of these in the test tenant, except the three sign-in items marked
+"session 3", which were added on 2026-12-20:
 - [ ] The locked page appears in a private window (no token); the token link opens the app.
-- [ ] Sign in shows the account; the device code appears in the page if needed.
+- [ ] Session 3: with nothing configured, the top bar shows "Intune not configured" and
+      **Set up**; **Settings → Intune connection** (tenant, application ID, sign-in method)
+      applies without a restart. A field whose `MACPKG_*` variable is set is read-only.
+- [ ] Session 3: **Sign in** opens the Microsoft page in a new tab, asks for the account and
+      shows the account in the top bar afterwards.
+- [ ] Session 3: the sign-in banner: **Use a code instead** shows a device code in the page,
+      **Use the browser instead** switches back, **Cancel** ends the sign-in. Changing the
+      tenant in Settings signs out.
 - [ ] Project list: status dots and `folder · version`; light and dark mode.
 - [ ] **Build** shows log + stages; **Publish** (metadata only) and **Force upload** (new
       content version with encrypt/upload progress bars).
@@ -133,6 +146,10 @@ Session 2 checked all of these in the test tenant:
 - [ ] **+ New package**: Choose… a DMG and drop a .pkg → detected values + icon → Create →
       editor opens on Payload → Publish creates a new app, appId lands in the recipe.
 - [ ] Settings: the identifier prefix placeholder shows the prefix of existing projects.
+
+The user confirmed on 2026-12-20 that the session 3 setup and sign-in work in the tenant.
+Which of the banner actions (switching method, Cancel) and the read-only environment
+fields were tried was not recorded, so treat those as unit-tested only until checked.
 
 ## 12. Still open in the tenant
 - [ ] A vendor pkg **with** an added file (re-wrapped; vendor signature is dropped).

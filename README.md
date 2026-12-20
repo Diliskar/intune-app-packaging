@@ -6,6 +6,11 @@ See [PLAN.md](PLAN.md) for the design and roadmap.
 
 ## Setup
 
+Four steps, once per Mac and tenant: install, register an app in Entra ID, connect
+macpackager to it, sign in.
+
+### 1. Install
+
 Requires macOS with the Xcode Command Line Tools (`xcode-select --install`, for
 `pkgbuild`/`productbuild`) and [uv](https://docs.astral.sh/uv/). The Python version is
 pinned in `.python-version` (3.14); uv uses an installed one or downloads it.
@@ -18,25 +23,114 @@ uv run macpackager --help                       # or: source .venv/bin/activate
 
 Without uv: `python3 -m venv .venv && .venv/bin/pip install -e .` (Python 3.12+).
 
-### Intune app registration (once per tenant)
+The examples below use `macpackager` directly; prefix them with `uv run` or activate the
+environment first.
 
-1. Entra ID → App registrations → New: name `macpackager`, single tenant.
-2. Authentication → *Allow public client flows* = **Yes** (for device code sign-in).
-3. API permissions → Microsoft Graph → **Delegated**: `DeviceManagementApps.ReadWrite.All`,
-   `Group.Read.All` → *Grant admin consent*.
-   For unattended use, add the same as **Application** permissions and create a client secret.
+### 2. Register the app in Entra ID (once per tenant)
+
+In the [Microsoft Entra admin center](https://entra.microsoft.com):
+
+1. **App registrations → New registration:** name `macpackager`, *Accounts in this
+   organizational directory only* (single tenant). Leave the redirect URI empty here.
+2. **Authentication → Add a platform → Mobile and desktop applications:** under *Custom
+   redirect URIs* enter `http://localhost` and save. This is what browser sign-in (the
+   default) uses; the port doesn't matter.
+3. **API permissions → Add a permission → Microsoft Graph → Delegated permissions:**
+   `DeviceManagementApps.ReadWrite.All` and `Group.Read.All`, then *Grant admin consent*.
+4. From the **Overview** page, note the *Application (client) ID* and the *Directory
+   (tenant) ID* (or use your tenant domain, e.g. `contoso.onmicrosoft.com`).
+
+The account you sign in with needs a role that can manage Intune apps, e.g. Intune
+Administrator.
+
+Optional:
+
+- **Device code sign-in** (instead of, or in addition to, the browser): Authentication →
+  *Allow public client flows* = **Yes**.
+- **Unattended use** (app-only, no user): add the same two permissions as **Application**
+  permissions, grant consent and create a client secret (see `MACPKG_CLIENT_SECRET` below).
+
+### 3. Connect macpackager to the tenant
+
+Either in the web UI: start `macpackager ui`, click **Set up** (or **Settings**) and fill
+in *Intune connection* (tenant, application ID, sign-in method). It applies at once.
+
+Or on the command line:
 
 ```sh
-export MACPKG_TENANT_ID=contoso.onmicrosoft.com
-export MACPKG_CLIENT_ID=<application-id>
-# export MACPKG_CLIENT_SECRET=...   # optional: app-only auth instead of device code
+macpackager config intune --tenant contoso.onmicrosoft.com --client-id <application-id>
+macpackager config show                            # what is set, and where it comes from
 ```
+
+Both write the `intune:` section of `~/.config/macpackager/config.yaml` (another file:
+`MACPKG_CONFIG=/path/to/config.yaml`):
+
+```yaml
+intune:
+  tenant_id: contoso.onmicrosoft.com   # tenant id or domain
+  client_id: <application-id>
+  sign_in: browser                     # browser | device_code
+```
+
+Neither value is a secret. Environment variables override the file, e.g. for a second
+tenant or for automation:
+
+| Variable | Meaning |
+|---|---|
+| `MACPKG_TENANT_ID` | Tenant id or domain |
+| `MACPKG_CLIENT_ID` | Application (client) ID |
+| `MACPKG_SIGN_IN` | `browser` or `device_code` |
+| `MACPKG_CLIENT_SECRET` | If set: app-only auth with this secret, no user sign-in. Environment only, never written to the config file |
+
+The web UI shows a field as read-only when its variable is set.
+
+### 4. Sign in
+
+In the web UI click **Sign in**; on the command line, the first command that talks to
+Intune signs you in:
+
+```sh
+macpackager apps          # lists the macOS PKG apps in the tenant (empty at first)
+```
+
+The token is cached in `~/.config/macpackager/msal_cache.json` and shared by the CLI and
+the web UI, so you are only asked again when it expires.
+
+- **browser** (default): opens the Microsoft sign-in page, asks which account to use and
+  receives the result on a local port. It waits up to 5 minutes.
+- **device_code:** shows a code to enter at `https://microsoft.com/devicelogin`. Works
+  without a local browser (e.g. over SSH), but Microsoft recommends blocking this flow
+  with Conditional Access, so many tenants do. Choose it with
+  `macpackager config intune --sign-in device_code` or in Settings; in the web UI the
+  sign-in banner also offers **Use a code instead** for a single sign-in.
+
+If something goes wrong:
+
+| Symptom | Fix |
+|---|---|
+| The Microsoft page shows `AADSTS50011` (redirect URI mismatch) | Add `http://localhost` under *Mobile and desktop applications* (step 2), or use device code |
+| Device code fails with `AADSTS7000218`, or says the flow is not allowed | Turn on *Allow public client flows*, or use the browser |
+| Device code sign-in is blocked by a Conditional Access policy (e.g. `AADSTS53003`) | Use the browser |
+| "Intune not configured" / "tenant and client id not set" | Step 3 |
+| The sign-in page asks for admin approval | *Grant admin consent* for the two permissions (step 2) |
+| Signed in, but Intune calls fail with 403 | The account has no role that can manage Intune apps |
+
+Upgrading from a version that only used `MACPKG_TENANT_ID` / `MACPKG_CLIENT_ID`: the
+variables still work. To use browser sign-in, add the redirect URI from step 2; to keep
+device code, set `sign_in: device_code` as above.
+
+### Optional: defaults for new packages
+
+```sh
+macpackager config prefix com.contoso.pkg     # new projects get com.contoso.pkg.<app> as identifier
+```
+
+Signing with a Developer ID Installer certificate: see [Signing](#signing).
 
 ## Usage
 
 ```sh
 macpackager inspect ~/Downloads/Firefox\ 134.0.dmg      # bundle id, version, type
-macpackager config prefix com.contoso.pkg                # once: package identifier prefix
 macpackager init ~/Downloads/Firefox\ 134.0.dmg projects/firefox
 # edit projects/firefox/recipe.yaml: add files, scripts, Intune metadata, assignments
 macpackager build projects/firefox                      # -> projects/firefox/dist/Firefox-134.0.pkg
@@ -70,8 +164,14 @@ uv run macpackager ui --port 8800 --projects-dir ~/macpackager-projects --no-bro
 Projects are the same folders the CLI uses (`./projects`, or `$MACPKG_PROJECTS_DIR`,
 or `--projects-dir`), so both can be used side by side.
 
-- **Sign in** (top right) uses the same app registration and token cache as the CLI. If a
-  sign-in is needed, the device code is shown in the page.
+- **Settings** (gear) holds the Intune connection (tenant, application ID, sign-in
+  method), the signing defaults and the package identifier prefix. Changes apply at once,
+  no restart needed. Fields set by an environment variable are shown read-only. Changing
+  the tenant or the application ID signs you out.
+- **Sign in** (top right) uses the same app registration and token cache as the CLI. It
+  opens the Microsoft sign-in page in a new tab; the banner offers **Use a code instead**
+  (device code, shown in the page) and **Cancel**. While no tenant is configured, a
+  **Set up** button opens Settings instead.
 - **Project list:** each project shows its folder, the published version and a status:
   green = in Intune and unchanged, orange = changed (the next Publish uploads a new
   package), grey = not published yet, red = a problem (e.g. missing installer, invalid recipe).
@@ -85,7 +185,6 @@ or `--projects-dir`), so both can be used side by side.
   anything is written; comments in the recipe are kept.
 - **+ New package:** choose or drop an installer, check the detected name, identifier,
   version and icon, create the project, then continue in the editor.
-- **Settings** (gear): package identifier prefix and signing defaults.
 
 It only listens on localhost. The printed link contains a one-time token for this run;
 other browser tabs or websites can't use the API without it. After updating macpackager,

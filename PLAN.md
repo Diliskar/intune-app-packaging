@@ -126,7 +126,8 @@ Two kinds of scripts are kept separate on purpose, both in the recipe and later 
    name or id, `allDevices`/`allUsers` and exclusions. **This replaces all existing
    assignments**, so the recipe is the source of truth.
 
-Auth uses MSAL: device code sign-in for admins, or client credentials for automation.
+Auth uses MSAL: browser (default) or device code sign-in for admins, or client credentials
+for automation. Tenant and client id come from the global config or the environment.
 Permissions: `DeviceManagementApps.ReadWrite.All`, and `Group.Read.All` to resolve
 group names.
 
@@ -183,6 +184,10 @@ and requires a random per-launch token (passed in the opened URL, then a cookie 
 
 All of M0–M4 were confirmed in the test tenant, including a real package update with a
 new installer version (see HANDOVER.md).
+
+After M4 (session 3): the Intune connection (tenant, application ID, sign-in method) moved
+from environment variables into the config file and the Settings dialog, and sign-in got a
+browser flow next to device code. Not a milestone of its own; details in HANDOVER.md.
 
 ### Screens
 
