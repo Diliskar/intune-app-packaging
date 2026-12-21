@@ -232,6 +232,11 @@ The recipe is the whole truth for what it holds, and that includes what it no lo
   how many were removed.
 - **An Intune script that was removed from the recipe is removed from the app.**
 
+`publish` (and `upload`) ask before they do either of these: they read the app first, list
+what would go, and wait for `y`. Run from a script, without a terminal to ask on, they stop
+instead; `--yes` says that the removals are meant. Assignments that are replaced by others
+are not asked about.
+
 Not everything is taken away like that: an icon the recipe doesn't name is left as it is in
 Intune (or replaced by the app's own icon when a new package is uploaded), and categories,
 scope tags and the featured flag are never touched.

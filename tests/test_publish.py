@@ -58,7 +58,12 @@ class FakeGraph:
             # before commit -> SAS URI ready, after commit -> commit done
             return {"uploadState": "commitFileSuccess" if self.committed else "azureStorageUriRequestSuccess",
                     "azureStorageUri": "https://blob/x?sas=1"}
+        if path.endswith(f"/mobileApps/{APP}"):         # the app as the command line reads it before a publish
+            return {"@odata.type": "#microsoft.graph.macOSPkgApp", "displayName": "Demo"}
         return {}
+
+    def get_all(self, path):
+        return []
 
     def names(self):
         return [c[0] + " " + c[1].split("mobileApps")[-1] for c in self.calls if c[0] != "GET"]
@@ -144,8 +149,9 @@ class PublishTest(unittest.TestCase):
             cli.cmd_publish(args)
             self.assertEqual(b.call_count, 1)
             self.assertEqual(g.names(), [f"PATCH /{APP}", f"POST /{APP}/assign"])
-            self.assertEqual(g.calls[0][2]["description"], "second")
-            self.assertNotIn("primaryBundleVersion", g.calls[0][2])
+            patch = [c for c in g.calls if c[0] == "PATCH"][0][2]
+            self.assertEqual(patch["description"], "second")
+            self.assertNotIn("primaryBundleVersion", patch)
 
             # --force-upload re-uploads anyway
             args.force_upload = True

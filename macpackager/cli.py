@@ -33,6 +33,10 @@ from .util import PackagingError, log
 
 
 
+YES_HELP = ("don't ask before removing what the recipe doesn't have from the app in Intune "
+            "(an Intune script, or all assignments when the recipe has none)")
+
+
 def _graph():
     from .intune.auth import TokenProvider
     from .intune.graph import GraphClient
@@ -84,18 +88,47 @@ def cmd_build(args) -> BuildResult:
     return result
 
 
+def _confirm_removals(project, graph, yes: bool) -> None:
+    """Ask before a publish takes something away from the app in Intune.
+
+    The page shows the preview before every publish; here nothing is shown unless --dry-run was used,
+    and a recipe that has no assignments (yet) un-deploys the app it names. Without a terminal to ask
+    on, the publish is refused unless --yes says that the removals are meant.
+    """
+    from .plan import removals
+    gone = removals(project, graph)
+    if not gone:
+        return
+    print(f"this removes from '{project.intune.display_name}' in Intune, because the recipe doesn't have it:")
+    for item in gone:
+        print(f"  - {item}")
+    sys.stdout.flush()                      # piped output: the list before the error on stderr
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        raise PackagingError("nothing was published: pass --yes if these removals are meant")
+    try:
+        answer = input("Publish anyway? [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        raise PackagingError("nothing was published")
+
+
 def cmd_publish(args) -> None:
     project = load_project(Path(args.project))
+    graph = _graph()
     if getattr(args, "dry_run", False):
         from .plan import publish_plan, render
-        plan = publish_plan(project, _graph(), sign=args.sign, force_upload=args.force_upload)
+        plan = publish_plan(project, graph, sign=args.sign, force_upload=args.force_upload)
         print("\n".join(render(plan)))
         print("nothing was changed (--dry-run)")
         if plan.errors:
             raise PackagingError("publish would fail")
         return
+    _confirm_removals(project, graph, getattr(args, "yes", False))
     res = workflow.publish_project(
-        project, _graph(), CliReporter(), sign=args.sign, force_upload=args.force_upload,
+        project, graph, CliReporter(), sign=args.sign, force_upload=args.force_upload,
         out_dir=Path(args.output) if args.output else None, keep_workdir=args.keep_workdir,
         on_build=_print_build)
     if res.uploaded:
@@ -111,13 +144,15 @@ def cmd_upload(args) -> None:
     if not project.intune:
         raise PackagingError("recipe has no 'intune' section")
     pkg = Path(args.pkg).expanduser().resolve()
+    graph = _graph()
+    _confirm_removals(project, graph, getattr(args, "yes", False))
     # Re-read detection info from the built pkg itself.
     with tempfile.TemporaryDirectory(prefix="macpkg-") as tmp, open_source(pkg, Path(tmp)) as src:
         apps = [b for b in src.bundles if b.is_top_level_app]
         result = BuildResult(pkg, project.version or (apps[0].version if apps else src.pkg_version or "1.0"),
                              apps, src.pkg_identifier or project.identifier)
     from .intune.macos import publish
-    app_id, cv_id = publish(_graph(), project.intune, result, CliReporter())
+    app_id, cv_id = publish(graph, project.intune, result, CliReporter())
     print(f"published:  {app_id} (content version {cv_id})")
 
 
@@ -305,11 +340,13 @@ def main(argv=None) -> int:
                            help="rebuild and upload even if the package inputs are unchanged")
             s.add_argument("--dry-run", action="store_true",
                            help="show what would change in Intune (package, app details, assignments) and stop")
+            s.add_argument("-y", "--yes", action="store_true", help=YES_HELP)
         s.set_defaults(func=func)
 
     s = sub.add_parser("upload", help="upload an already built pkg using a project's Intune settings")
     s.add_argument("project")
     s.add_argument("pkg")
+    s.add_argument("-y", "--yes", action="store_true", help=YES_HELP)
     s.set_defaults(func=cmd_upload)
 
     s = sub.add_parser("apps", help="list macOS PKG apps in Intune")

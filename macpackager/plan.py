@@ -287,6 +287,26 @@ def publish_plan(project: Project, graph=None, sign: Optional[bool] = None,
     return plan
 
 
+def removals(project: Project, graph) -> List[str]:
+    """What a publish would take away from the app in Intune because the recipe doesn't have it.
+
+    An Intune script, and every assignment when the recipe has none: the two things a recipe removes by
+    not naming them. For the command line, which publishes without showing the preview first. Reads
+    only; nothing for a new app. An app that can't be read raises: the publish would fail on it too.
+    """
+    from .intune.macos import get_app
+
+    settings = project.intune
+    if not settings or not settings.app_id:
+        return []
+    app = get_app(graph, settings.app_id)
+    gone = [f"the {m['label']}" for m in metadata_changes(settings, app) if m["change"] == "removed"]
+    if app["assignments"] and not settings.assignments:
+        count = len(app["assignments"])
+        gone.append(f"all {count} assignment{'s' if count != 1 else ''}: the app is then deployed to nobody")
+    return gone
+
+
 def _names(graph, live: Optional[list], checks: list) -> Dict[str, str]:
     """Display names for the groups of the app's assignments in Intune (best effort)."""
     from .intune.content import group_names

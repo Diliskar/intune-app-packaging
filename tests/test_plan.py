@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from macpackager import cli, workflow  # noqa: E402
 from macpackager.builder import BuildResult  # noqa: E402
 from macpackager.intune import content  # noqa: E402
-from macpackager.plan import publish_plan, render  # noqa: E402
+from macpackager.plan import publish_plan, removals, render  # noqa: E402
 from macpackager.project import load_project  # noqa: E402
 from macpackager.recipe_io import read_recipe, save_recipe  # noqa: E402
 from macpackager.sources import BundleInfo  # noqa: E402
@@ -261,6 +261,89 @@ class PlanCliTest(Base):
         with mock.patch.object(cli, "_graph", return_value=graph), mock.patch.object(cli.logging, "basicConfig"), \
                 redirect_stdout(io.StringIO()), self.assertLogs("macpackager", "ERROR"):
             self.assertEqual(cli.main(["publish", str(project.base_dir), "--dry-run", "--force-upload"]), 1)
+
+
+class RemovalsCliTest(Base):
+    """The command line shows no preview, so it asks before a publish takes something away."""
+
+    def project(self, graph, edit):
+        _snap, project = self.imported(graph)
+        data = read_recipe(project.base_dir)
+        edit(data)
+        save_recipe(project.base_dir, data)
+        return load_project(project.base_dir)
+
+    def run_cli(self, graph, argv, tty=True, answer=None):
+        """(exit code, output, times asked)"""
+        out = io.StringIO()
+        ask = mock.Mock(side_effect=EOFError) if answer is None else mock.Mock(return_value=answer)
+        with mock.patch.object(cli, "_graph", return_value=graph), mock.patch.object(cli.logging, "basicConfig"), \
+                mock.patch.object(cli.sys, "stdin", SimpleNamespace(isatty=lambda: tty)), \
+                mock.patch("builtins.input", ask), mock.patch.object(cli.log, "error"), redirect_stdout(out):
+            code = cli.main(list(argv))
+        return code, out.getvalue(), ask.call_count
+
+    def test_what_a_publish_would_take_away(self):
+        graph = Graph()
+        self.assertEqual(removals(self.imported(graph, folder="same")[1], graph), [])
+        project = self.project(graph, lambda r: (r["intune"].update(assignments=[]), r["intune"].pop("preInstallScript")))
+        self.assertEqual(removals(project, graph), ["the Intune pre-install script",
+                                                    "all 3 assignments: the app is then deployed to nobody"])
+        self.assertEqual(graph.sent(), [])
+        one = Graph(app(assignments=[assignment("required", "groupAssignmentTarget", G1)]))
+        self.assertEqual(removals(project, one)[-1], "all 1 assignment: the app is then deployed to nobody")
+        self.assertEqual(removals(project, Graph(app(assignments=[], preInstallScript=None))), [])
+
+    def test_no_assignments_in_the_recipe_is_asked_about(self):
+        graph = Graph()
+        project = self.project(graph, lambda r: r["intune"].update(assignments=[]))
+        argv = ["publish", str(project.base_dir)]
+        for answer in ("", "n", None):                              # Enter, no, and the input closed
+            code, out, asked = self.run_cli(graph, argv, answer=answer)
+            self.assertEqual((code, asked, graph.sent()), (1, 1, []), out)
+        self.assertIn("this removes from 'Rectangle' in Intune", out)
+        self.assertIn("  - all 3 assignments: the app is then deployed to nobody", out)
+        code, out, asked = self.run_cli(graph, argv, answer="y")
+        self.assertEqual((code, asked), (0, 1), out)
+        self.assertEqual(graph.sent(), [f"PATCH /{APP}", f"POST /{APP}/assign"])
+        self.assertEqual(graph.calls[-1][2], {"mobileAppAssignments": []})
+
+    def test_without_a_terminal_it_is_refused_unless_yes(self):
+        graph = Graph()
+        project = self.project(graph, lambda r: r["intune"].pop("postInstallScript"))
+        argv = ["publish", str(project.base_dir)]
+        code, out, asked = self.run_cli(graph, argv, tty=False, answer="y")
+        self.assertEqual((code, asked, graph.sent()), (1, 0, []), out)
+        self.assertIn("  - the Intune post-install script", out)
+        code, out, asked = self.run_cli(graph, argv + ["--yes"], tty=False)
+        self.assertEqual((code, asked), (0, 0), out)
+        self.assertIn("  - the Intune post-install script", out)            # still said
+        self.assertIsNone([c for c in graph.calls if c[0] == "PATCH"][0][2]["postInstallScript"])
+
+    def test_nothing_to_remove_is_not_asked_about(self):
+        graph = Graph()
+        project = self.project(graph, lambda r: r["intune"].update(
+            description="changed", assignments=[{"intent": "required", "group": G1}]))   # two assignments go: not asked
+        code, out, asked = self.run_cli(graph, ["publish", str(project.base_dir)], tty=False)
+        self.assertEqual((code, asked), (0, 0), out)
+        self.assertNotIn("this removes", out)
+        self.assertEqual(graph.sent(), [f"PATCH /{APP}", f"POST /{APP}/assign"])
+
+    def test_an_app_that_is_gone_stops_it(self):
+        graph = Graph()
+        project = self.project(graph, lambda r: r["intune"].update(appId="00000000-0000-0000-0000-00000000dead"))
+        code, _out, asked = self.run_cli(graph, ["publish", str(project.base_dir)])
+        self.assertEqual((code, asked, graph.sent()), (1, 0, []))
+
+    def test_upload_asks_too(self):
+        graph = Graph()
+        project = self.project(graph, lambda r: r["intune"].update(assignments=[]))
+        pkg = self.tmp / "old.pkg"
+        pkg.write_bytes(b"pkg")
+        with mock.patch.object(cli, "open_source") as opened:
+            code, out, asked = self.run_cli(graph, ["upload", str(project.base_dir), str(pkg)], answer="n")
+        self.assertEqual((code, asked, graph.sent()), (1, 1, []), out)
+        opened.assert_not_called()
 
 
 class PlanApiTest(WebBase):
