@@ -109,14 +109,13 @@ select { font: inherit; color: var(--text); background: var(--surface); border: 
 .new-package.import { margin-top: 0; }
 .import-apps .row { margin-bottom: 8px; }
 .import-details { grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr); }
-@media (max-width: 900px) { .import-details { grid-template-columns: minmax(0, 1fr); } }
 .import-action { text-align: right; white-space: nowrap; }
 .import-description { max-height: 7.5em; overflow: auto; white-space: pre-wrap; }
 .import-warnings ul { margin: 4px 0 0; padding-left: 18px; }
 .spinner { width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.content { padding: 16px 20px 32px; overflow: auto; min-width: 0; }
+.content { padding: 16px 20px 32px; overflow: auto; min-width: 0; container: content / inline-size; }
 .project-header { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
 .big-icon { width: 56px; height: 56px; border-radius: 12px; background: var(--code-bg); overflow: hidden; flex: none; }
 .big-icon img { width: 100%; height: 100%; object-fit: contain; }
@@ -250,7 +249,6 @@ input.invalid { border-color: var(--err); }
 .tree-side { min-width: 0; }
 .tree-side h4 { margin-top: 0; }
 .tree-side input.mode { width: 72px; flex: none; min-width: 0; }
-@media (max-width: 900px) { .payload-split { grid-template-columns: minmax(0, 1fr); } }
 .script-editor { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 12px; }
 .code-edit {
   font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; line-height: 1.5;
@@ -322,9 +320,7 @@ input.invalid { border-color: var(--err); }
 .spinner.big { width: 28px; height: 28px; border-width: 3px; display: inline-block; }
 .detected { margin-bottom: 10px; }
 .wizard-details { grid-template-columns: minmax(280px, 1fr) minmax(320px, 2fr); }
-@media (max-width: 900px) { .wizard-details { grid-template-columns: minmax(0, 1fr); } }
 .update-details { grid-template-columns: minmax(340px, 1fr) minmax(320px, 1fr); }
-@media (max-width: 900px) { .update-details { grid-template-columns: minmax(0, 1fr); } }
 .update-versions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
 .update-version { font-size: 22px; font-weight: 650; line-height: 1.2; }
 .update-arrow { font-size: 22px; color: var(--muted); }
@@ -335,3 +331,11 @@ input.invalid { border-color: var(--err); }
 .settings-body h4 { margin: 6px 0 0; }
 
 .outdated-banner { background: color-mix(in srgb, var(--warn) 18%, var(--surface)); border-bottom: 1px solid var(--warn); padding: 10px 16px; }
+
+/* Side-by-side cards go by the width of the content area, not of the window: with the project list
+   on the left and Activity on the right, a 1280px window leaves them about 600px, and two columns
+   of 320px then ran under the Activity panel (the Import button was cut off). Keep this after the
+   rules it overrides. Modals are outside .content, so the containment doesn't touch them. */
+@container content (max-width: 700px) {
+  .import-details, .wizard-details, .update-details, .payload-split { grid-template-columns: minmax(0, 1fr); }
+}
