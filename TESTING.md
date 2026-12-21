@@ -240,7 +240,21 @@ Chrome against `tests/browser/serve_fake.py`, not the tenant.
       2 assignments. The app and its assignments were read before and after: of 33 properties
       (icon, both scripts, assignment ids included) only `lastModifiedDateTime` differs;
       content version 6 and version 2.0.5 unchanged.
-- [ ] Tenant: the same with a changed description, and from the page instead of the CLI.
+- [x] Tenant, from the page (2026-12-21, in the user's Chrome, the real server on a scratch
+      projects folder): the app list (three PKG apps), the preview of Rectangle (icon, scripts,
+      both assignments with group names) and **Import**: *Imported rectangle. Nothing was
+      changed in Intune.*, the project opens as *Installer missing*; back in the list the app
+      reads **Open rectangle**. The publish preview of that project, unchanged: *No changes*,
+      both assignments *stays*.
+- [x] Tenant (2026-12-21, with the user's go-ahead, in the user's Chrome): a **Publish** of an
+      imported project with a change, from the page. Rectangle imported into a scratch folder,
+      **Edit → 4 Intune**, another description, **Review & save**, **Publish**: the preview
+      shows the description before and after and both assignments as *stays*; the job says
+      *metadata updated*, *set 2 assignment(s)*. Read back against a snapshot from before: of
+      32 properties only `description` and `lastModifiedDateTime` differ; the assignments are
+      identical, ids included. `projects/rectangle` still holds the old description, and its
+      preview now shows exactly that as the one change (so the preview also notices a
+      description that was changed from somewhere else).
 - [ ] Tenant: an imported app with a new installer → new content version on the same app,
       installs on the test Mac.
 - [ ] Tenant: an app with an assignment filter, to see the warning with real data.
@@ -306,13 +320,31 @@ Rectangle through **Update…** (all below).
 - [x] Tenant, read-only (2026-12-20): Intune keeps the content versions of an app. Rectangle
       lists 1 to 7 under `…/microsoft.graph.macOSPkgApp/contentVersions`, each with its file
       in state `commitFileSuccess`; Chrome lists its one. Bears on rollback (PLAN.md section 6).
-- [ ] Tenant: a real publish from this tool that removes a script or the last assignment (the
-      probe sent the same requests by hand; the tool's own path is unit-tested only).
-- [ ] Tenant: `publish --dry-run` as a command (it signs in interactively if the cached
-      sign-in has expired).
+- [x] Tenant, read-only (2026-12-21): the command line asks before it takes away. A copy of
+      `projects/rectangle` without Intune scripts and assignments, `macpackager publish` with a
+      Graph client that refuses everything but reads and no terminal: it lists both scripts
+      and *all 2 assignments*, and stops (`--yes` would go on). The three real projects have
+      nothing to remove and are not asked about.
+- [x] Tenant (2026-12-21, with the user's go-ahead): a publish from this tool that removes a
+      script and the last assignment, on a throwaway app (1.8 KB package, one Intune script,
+      one exclusion-only assignment; created with `macpackager publish`, deleted afterwards).
+      *The script, with the command line:* taken out of the recipe; `publish` without a
+      terminal lists it and stops, the app unchanged; `publish --yes` removes it. Read back:
+      `preInstallScript` is `null`, nothing else but the date differs, the assignment is as
+      it was. *The assignment, in the page:* removed in **Edit → 5 Assignments**, saved;
+      the preview shows it *removed* and struck through under the highlighted heading, with
+      the warning; **Publish**; the log says *removed all 1 assignment(s) of the app: the
+      recipe has none*. Read back: 0 assignments, nothing else but the date differs.
+- [x] Tenant (2026-12-21): `publish --dry-run` as a command, for the throwaway project before
+      its first publish (*create a NEW app*, the assignment as `+`), with the cached sign-in.
 - [ ] The test Mac: Rectangle 2.0.6 arrives (required for the two groups).
-- [ ] Tenant: the preview for an app with an assignment filter, and for an app whose
-      description was changed in the portal.
+- [x] Tenant, read-only, in the page (2026-12-21): a preview with something to show. The
+      recipe of an imported Rectangle changed on disk (another description, no pre-install
+      script, no assignments): the description before and after, *Intune pre-install script:
+      not in the recipe: Publish removes it*, both assignments *removed* and struck through
+      with their group names, and the warning that the app is no longer deployed to anyone.
+      Closed without publishing.
+- [ ] Tenant: the preview for an app with an assignment filter.
 
 ## 14. Still open in the tenant
 - [ ] A vendor pkg **with** an added file (re-wrapped; vendor signature is dropped).

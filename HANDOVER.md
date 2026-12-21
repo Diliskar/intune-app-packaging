@@ -1,6 +1,7 @@
 # Handover — macpackager
 
-Status at the end of session 6 (2026-12-20). Read this first, then `PLAN.md`
+Status during session 7 (2026-12-21; the paragraphs below are of session 6, what session 7
+added is marked as such further down). Read this first, then `PLAN.md`
 (design and roadmap, web UI in section 5, phase 2 in section 6) and `README.md` (setup and usage).
 
 Session 1 built the engine and CLI (phase 1a). Session 2 built the local web UI
@@ -177,7 +178,7 @@ Plan, decisions and milestones: `PLAN.md` section 5.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 196 tests, ~14 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 202 tests, ~14 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -296,6 +297,11 @@ logic in the API layer.
   `removed`). Use `null`, not an empty `scriptContent`: that leaves an empty script object.
   A new app has nothing to remove: `macos.publish` leaves null scripts out of the create
   and skips the empty assign (`existing=False`).
+- **The command line asks before a publish takes away** (session 7): `cli._confirm_removals`
+  reads the app (`plan.removals`: scripts the recipe lacks, all assignments when it has none)
+  before `publish` and `upload`, lists them and asks; without a terminal it refuses unless
+  `--yes`. The page needs none of this: it shows the preview before every publish. Assignments
+  replaced by others are not asked about (that was always how `/assign` works).
 - **An imported app whose assignments could not be taken over loses them all at the first
   publish.** The import warning says so and the preview shows them as removed; before the
   change above such a recipe left them alone. Keep that warning loud.
@@ -356,17 +362,19 @@ logic in the API layer.
    feature branch, merged into `main` and pushed at the user's request (session 6: two
    branches, both merged the same day). Check `git status` and `git log main..` first. The
    local branches `feature/web-ui`, `feature/m5-polish`, `feature/import-from-intune`,
-   `feature/phase2-update` and `feature/publish-removes` are fully merged and can be deleted.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (196 tests, ~14 s).
+   `feature/phase2-update`, `feature/publish-removes` and `feature/cli-confirm-removal`
+   (session 7) are fully merged and can be deleted.
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (202 tests, ~14 s).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
    (`web/api_common.py`) and `EXPECTED_API_VERSION` (`web/static/app.js`) together when
    endpoints change, so an outdated server shows a restart banner.
 4. **The page can be tested in a real browser:** Chrome is installed, and `tests/browser/`
    drives it headless (README there). Do that for every change to `index.html` or the
-   stores: in session 4 it found five things no other test could (below). The Claude in
-   Chrome extension's tools did not appear in the CLI session even after a restart; the
-   headless route doesn't need them. Still no Node. Logic is checked with the jsc tests
+   stores: in session 4 it found five things no other test could (below). Since session 7
+   the Claude in Chrome extension's tools work in the CLI session too (the user's own Chrome,
+   real sign-in; click by element reference, the window's size changes between screenshots);
+   the headless route doesn't need them. Still no Node. Logic is checked with the jsc tests
    (`tests/test_web_js.py`) and the API with `curl`. The jsc tests can run the real
    `api.js`, `app.js` stores and `macosView()` on stubs (`SHELL_STUBS`, `NETWORK_STUBS`):
    write the logic so it can be called that way, and keep templates thin.
@@ -474,6 +482,14 @@ FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholde
     `updateDetected`. `updateApply()` ends by calling `publish()`.
   - *Upload list.* `detail.uploads` in the Builds card (`state.upload_history`).
 
+Found in the user's Chrome (session 7, 2026-12-21), fixed:
+- In a window of about 1190 to 1320px the two cards of the import preview (also the wizard's,
+  Update…'s and the payload editor's) did not fit between the project list and Activity: the
+  right card ran under the Activity panel and **Import** was cut off. The switch to one column
+  went by the window's width (`@media (max-width: 900px)`); it now goes by the content area's
+  (`@container content (max-width: 700px)` at the end of `app.css`; `.content` is the
+  container). Headless Chrome had been run at 1440 and at a narrow width, never in between.
+
 Found only in the browser (session 4), all fixed:
 - A template expression that reads both `detail`/`recipe` and `draft` threw on Save: Save
   replaces `detail` first, which re-runs the expression before `x-if` removes the editor,
@@ -499,18 +515,23 @@ Alpine pitfalls hit in this session (keep in mind):
    toasts at the top, the import view, the publish preview and the Update… screen are matters
    of taste as much as of function. One thing seen in session 6: two stacked toasts reach
    down over the project's buttons (Edit, Update…, Build, Publish) for a few seconds.
-2. Session 6 against the tenant, what is left (TESTING.md section 13): a publish that removes
-   a script or the last assignment through the tool itself (a throwaway app; ask first), and
-   a look at the test Mac for Rectangle 2.0.6.
-3. Import against the real tenant, what is left (TESTING.md section 12): a Publish with a
-   change, a new installer on an imported app, and the import from the page. Ask before
-   publishing; note that the API refuses an app that already belongs to a project (import
-   with the CLI into a folder outside the projects folder, as in session 5, or move the
-   existing project away first).
-4. Worth a thought now that an empty list removes: a recipe that names an existing app and
-   has no assignments yet (an appId typed by hand, an import where none fit) un-deploys that
-   app at its first publish. The preview and the log say so; the CLI has no preview unless
-   `--dry-run` is used.
+2. Session 6 against the tenant, what is left (TESTING.md section 13): a look at the test Mac
+   for Rectangle 2.0.6, and the preview for an app with an assignment filter. The removals
+   through the tool itself were done in session 7 on a throwaway app (the script with the
+   command line, the last assignment in the page), which was deleted again.
+3. Import against the real tenant, what is left (TESTING.md section 12): a new installer on an
+   imported app. The import from the page and a Publish with a changed description from the
+   page were done in session 7. **That publish changed the description of Rectangle in the
+   test tenant; `projects/rectangle` still has the old one**, so its preview shows the
+   description as a change and its next publish puts the old text back. Ask before
+   publishing; note that the API refuses an app
+   that already belongs to a project: start the server on a scratch folder
+   (`macpackager ui --projects-dir <scratch>`), as in session 7, or import with the CLI into
+   a folder outside the projects folder, as in session 5.
+4. Done in session 7 (2026-12-21): a recipe that names an existing app and has no assignments
+   yet (an appId typed by hand, an import where none fit) un-deploys that app at its first
+   publish. The page shows that in the preview; the CLI now asks first (`--yes` to skip).
+   Checked read-only against the tenant with a copy of the Rectangle recipe.
 5. **Rollback: to be decided later** (user, 2026-12-20). Don't build it before the user has
    said how it should work. What is on the table (PLAN.md section 6):
    - The user's idea: always keep the latest x versions in Intune. What "keep" should mean
@@ -540,6 +561,12 @@ Not built from the M5 list, on purpose:
   Bom on every inspection; the declared bundles are shown instead.
 
 Loose ends:
+- Wording: a pkg that is passed through is called a "vendor pkg" whose "vendor signature" is kept
+  (`cli._print_build`, the Payload card), also when it is unsigned (seen with the throwaway
+  package of session 7).
+- The import list tells two apps of the same name apart by version only (the tenant has two
+  "Rectangle"). Review changes shows the template's commented example lines as removed when
+  the last assignment goes.
 - Preview: the icon is only compared when the recipe names one (`intune.icon`); the icon a
   build extracts from the app is not known before the build. An icon the recipe doesn't name
   is not removed from the app (unlike scripts and assignments). Role scope tags, categories and
@@ -575,8 +602,8 @@ Loose ends:
   still works; the user decided to keep `httpx` for now.
 - Test tenant cleanup: the wizard-created `rectangle-test` app (`3469b2e9-…`) and
   `projects/rectangle-test` from session 2 are still there (left alone in session 4).
-  Rectangle itself is on 2.0.6, content version 7 (session 6). The throwaway apps of sessions
-  4 and 6 were deleted again.
+  Rectangle itself is on 2.0.6, content version 7 (session 6), with the description of
+  session 7. The throwaway apps of sessions 4, 6 and 7 were deleted again.
 
 ## Later (phase 2+)
 
