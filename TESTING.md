@@ -357,6 +357,30 @@ Rectangle through **Update…** (all below).
       dist/<old>.pkg`), and see what Intune and the Mac do. Also untried: setting
       `committedContentVersion` back to an earlier content version, and deleting one.
 
+## 15. Installer from a download link (session 8)
+
+Checked on 2026-12-21 by unit tests against a web server on this Mac (`tests/test_download.py`),
+in headless Chrome against the pretend Graph with a local download site, and with one real
+download (below). Nothing was published to the tenant.
+- [x] **New package** with a link: a link that is no link and one that leads to a web page
+      are refused with a message; the Rectangle 2.0.5 dmg is downloaded (progress in
+      Activity), *Signed by Ryan Hanson (XSYZ3E4B7D)* and *Downloaded from* in the details,
+      the project gets `source/Rectangle2.0.5.dmg` and `download: url:`.
+- [x] The Source card shows the signer and the link with the date of the last download.
+- [x] After a publish (pretend Graph): **Update…** offers the recipe's link. The same file
+      again: *same version* and the warning that the link serves the same file. A link to
+      2.0.6: *newer*, same signer, no warning; **Use this installer**, the preview says
+      2.0.5 → 2.0.6.
+- [x] Window widths 1440, 1250 and 760: nothing cut off or overlapping in the new rows.
+- [x] Real download, `download.fetch` only: Rectangle 2.0.6 from its GitHub release
+      (redirect to the asset host, 5.4 MB). Byte-identical to the dmg used in session 6, and
+      its sha256 is the one the Homebrew cask catalogue lists for 2.0.6. `probe` afterwards:
+      unchanged. Chrome's static link answers a HEAD with ETag, date and size (291 MB, not
+      downloaded).
+- [ ] The same in the user's own browser, and `macpackager update <project>` with a real
+      "latest" link over a version change (Chrome's is the candidate).
+- [ ] A real update from a link published to the tenant.
+
 ## If something fails
 Re-run the step with `-v` (CLI) or copy the Activity panel (web UI) and send the full output. The Graph error code and message
 are included in it.

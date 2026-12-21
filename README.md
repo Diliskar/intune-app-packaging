@@ -168,6 +168,8 @@ macpackager build projects/firefox                      # -> projects/firefox/di
 macpackager publish projects/firefox --dry-run          # what a publish would change in Intune; changes nothing
 macpackager publish projects/firefox                    # build + upload + assign
 macpackager update projects/firefox ~/Downloads/Firefox\ 135.0.dmg   # a new installer version for the project
+macpackager init https://example.com/downloads/App.dmg projects/app   # the installer from a download link
+macpackager update projects/app                         # fetch the next version from the recipe's link
 macpackager apps                                        # list macOS PKG apps in the tenant
 macpackager import "Google Chrome" projects/chrome      # make a project from an app that is in Intune
 macpackager groups "Mac"                                # find group ids/names for assignments
@@ -262,6 +264,38 @@ next `publish` builds it and uploads it as a new content version of the same app
   where it is. `--remove-old` deletes the previous installer if it is inside the project.
 - Doing the same by hand still works: change `source:` and `publish`.
 
+### An installer from a download link
+
+```sh
+macpackager init https://example.com/downloads/App.dmg projects/app     # download, then scaffold
+macpackager update projects/app https://example.com/downloads/App-2.dmg # a new version from a link
+macpackager update projects/app [--force]                               # ... or from the recipe's own link
+```
+
+Instead of a file, `init` and `update` take an https link to a `.dmg` or `.pkg` (in the web
+UI: the link field under **Choose** and **Upload**, in the wizard and in **Update…**). The
+file is downloaded into the project's `source/` folder and the link is written to the recipe:
+
+```yaml
+source: source/App.dmg
+download:
+  url: https://example.com/downloads/App.dmg
+```
+
+- `update` without an installer uses that link. This is for a link that always leads to the
+  latest version: if the server says the file is still the one of the last download (by its
+  ETag or date), nothing is downloaded; if the server can't say, the file is downloaded and
+  its checksum settles it. `--force` takes it anyway.
+- Nothing is published by a download. As with every update, the new installer is compared
+  with what is in Intune first, and `publish` (or the preview in the web UI) is your approval.
+- Only https is accepted, also for every redirect on the way. A link that leads to a web
+  page or a `.zip` is refused with a message that says so.
+- **Signed by** shows who signed the installer (the developer's name and team id). When a
+  new installer is signed by someone else than the one before it, or not at all, the
+  comparison warns: the team id is what stays the same from one version of a vendor's
+  installer to the next. It is a warning, not a refusal; packages uploaded before this was
+  recorded have nothing to compare with yet.
+
 ### Import an app that is already in Intune
 
 For apps that were uploaded before this tool existed, in the portal or by a migration:
@@ -330,6 +364,10 @@ else the *Projects folder* setting, else `./projects` (see
   worth checking (older, same version, a different app), choose whether to copy it into the
   project and whether to delete the previous installer, then **Use this installer**. The
   Publish preview opens next. Nothing changes in Intune before you publish there.
+- **A download link** works in place of a file in the wizard and in **Update…**: paste the
+  https link to the `.dmg` or `.pkg` and press **Download**. The link is kept in the recipe and
+  offered again at the next **Update…**. See
+  [An installer from a download link](#an-installer-from-a-download-link).
 - **Edit:** six tabs (Source, Payload, Scripts, Intune, Assignments, Signing). Scripts are
   edited in place. **Review & save** shows a diff of `recipe.yaml` and the scripts before
   anything is written; comments in the recipe are kept.

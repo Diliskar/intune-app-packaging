@@ -324,6 +324,58 @@ Still to do for phase 2:
 - Optionally, *supersedence-like* behaviour: Intune has no macOS supersedence, so
   updating in place is the model.
 
+## 6a. Installers from a link, and watching for new versions (session 8)
+
+Two ideas of the user (2026-12-21), built as one feature in two steps.
+
+**Step 1, done: the installer from a download link** (`download.py`, `macpackager init <link>`,
+`macpackager update <project> [link]`, the link field in the wizard and in Update…).
+- A download lands where an upload lands (`.incoming/<id>/`), so inspection, the comparison
+  with Intune, the copy into `source/` and the publish preview are the existing ones.
+- The link is part of the recipe (`download: url:`); what the server said about the file
+  (ETag, date, size, checksum) is in the state file. `download.probe` + `unchanged` tell
+  whether a "latest" link serves something new without downloading it.
+- https only, every redirect checked before it is followed. A web page and a `.zip` are
+  refused in words.
+- Who signed the installer (`sources.read_signer`: name and team id) is shown and recorded
+  with each upload. A different signer, or none, is a **warning** in the comparison, not a
+  refusal (user's question 2026-12-21, "could this break it?": it only reads, and with
+  updates approved by hand a warning is enough; it fits "warnings never block").
+
+**Step 2, to build: the update tracker.** Decided with the user on 2026-12-21:
+- **Checks run automatically, updates are approved by hand.** A check may download nothing
+  or only look; it never changes the recipe and never publishes. An update found by a check
+  goes through Update… and the publish preview like any other.
+- **The sources, decided (user, 2026-12-21): the Sparkle feed where the app has one, the
+  Homebrew cask catalogue for the rest;** Sparkle first, because it is the vendor's own feed.
+  What was looked at:
+  - The recipe's own link, when it is a "latest" link (ETag/date via `probe`): says "the
+    file changed", the version only after a download. Already possible with step 1.
+  - A Sparkle feed (`SUFeedURL` in the app's Info.plist): the vendor's own file, with
+    version, link and release notes. Rectangle's dmg names one, so it can be found at
+    inspection; its entries point at `download.rectangleapp.com` and carry the vendor's
+    update signature. Not every app has one (Chrome doesn't).
+  - The Homebrew cask catalogue (`https://formulae.brew.sh/api/cask/<token>.json`): version,
+    link, usually a sha256. Community-maintained on GitHub, not by the vendors; it hosts no
+    installers, its links point at the vendors' servers (Rectangle: the GitHub release;
+    Chrome: dl.google.com, no checksum). What is trusted is the pointer and the version
+    number; the signer comparison covers a pointer that leads somewhere else. Where an entry
+    takes its version from is in its `livecheck` block (Rectangle: its Sparkle feed; Chrome:
+    Google's version history API). How version bumps are reviewed there was not verified.
+  - GitHub releases, a pattern on a release page: possible later; the page pattern is fragile.
+- Shape: an `updates:` block per project naming the source, `macpackager check [project…]`,
+  a check when the page loads and on a button (the result cached in the state file with its
+  time), a badge in the project list ("2.0.6 → 2.0.7 available") with the release notes
+  link, and one click into Update… with the link filled in.
+- Open: where checks run while the page is closed (a launchd job calling `macpackager check`,
+  or the hosted version), and whether a found update should be announced anywhere but in
+  the page.
+
+**Later: `.zip` installers** (user, 2026-12-21: include it later). Many vendors ship the app
+zipped. Needs `sources.open_source` to unpack a zip (`ditto -x -k`, which keeps the
+symlinks and extended attributes a code signature needs) and to find the `.app`/`.pkg` inside, as it does for a
+dmg; then uploads and downloads can accept it. Today a zip is refused with a message.
+
 ## 7. Roadmap
 
 | Phase | Scope |
@@ -331,6 +383,7 @@ Still to do for phase 2:
 | **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
 | 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M5 done (section 5). |
 | 2 | Import from Intune, publish preview, guided update, upload history (all done); rollback to be decided. |
+| 2a | Installer from a download link (done, section 6a); update tracker: automatic checks, updates approved by hand (to build, sources to be decided); `.zip` installers later. |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
 
