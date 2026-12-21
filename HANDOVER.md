@@ -41,8 +41,7 @@ Session 9 (2026-12-21, the same day) built that second step and what it needed: 
 tracker** (`tracker.py`: the app's own Sparkle feed, or its entry in the Homebrew cask catalogue,
 found by a search; `macpackager check`; in the page a flag in the project list, a note with
 **Get <version>…**, a *New versions* row in the Source card, a search dialog) and **`.zip`
-installers**. It is **committed and merged into `main`** at the user's request, and **not
-pushed** (they asked for commit and merge; see "Start of the next session").
+installers**. It is **merged into `main` and pushed** at the user's request.
 Confirmed by unit tests, in headless Chrome against the pretend Graph, and read-only against the
 real sources (Rectangle's feed, formulae.brew.sh): TESTING.md section 16. Nothing was published
 to the tenant, no project in `projects/` was changed, and the user has not looked at it in
@@ -442,11 +441,8 @@ logic in the API layer.
 
 ## Start of the next session
 
-0. **Session 9 is on `main`, merged from `feature/update-tracker`, and was not pushed** when the
-   session ended (the user asked for commit and merge): check `git status -sb` and
-   `git log origin/main..main`, and push when the user says so. The local branch
-   `feature/update-tracker` is fully merged and can be deleted.
-1. Sessions 1–8 are on `main`, pushed to `origin`. Each piece of work used a short-lived
+1. Sessions 1–9 are on `main`, pushed to `origin` (session 9 from `feature/update-tracker`,
+   which is fully merged and can be deleted, like the branches below). Each piece of work used a short-lived
    feature branch, merged into `main` and pushed at the user's request (session 6: two
    branches, both merged the same day). Check `git status` and `git log main..` first. The
    local branches `feature/web-ui`, `feature/m5-polish`, `feature/import-from-intune`,
@@ -640,7 +636,6 @@ Alpine pitfalls hit in this session (keep in mind):
      link, or `download: url:` by hand), then **Get** fetches the pkg. Chrome 159.0.8154.113
      against 159.0.8154.108 in the tenant is a real update to try it with; ask before
      publishing.
-   - Push `main` when the user says so (session 9 is merged, not pushed).
    - Also still left of session 8: the user's own look at the link field and the signer rows,
      and the two open boxes in TESTING.md section 15.
    - *Open, ask when it comes up:* checks while the page is closed (a launchd job calling
