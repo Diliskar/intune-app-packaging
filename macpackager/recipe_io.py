@@ -31,9 +31,10 @@ from .util import PackagingError
 
 # Canonical key order, used to place keys that don't exist in the file yet.
 KEY_ORDER = {
-    (): ["name", "source", "download", "identifier", "version", "app_install_dir", "files", "scripts", "signing",
-         "intune"],
+    (): ["name", "source", "download", "updates", "identifier", "version", "app_install_dir", "files", "scripts",
+         "signing", "intune"],
     ("download",): ["url"],
+    ("updates",): ["sparkle", "cask"],
     ("intune",): ["displayName", "publisher", "description", "minimumOS", "ignoreVersionDetection", "appId",
                   "icon", "preInstallScript", "postInstallScript", "developer", "owner", "notes",
                   "informationUrl", "privacyUrl", "assignments"],
@@ -254,6 +255,12 @@ def set_value(path: Path, keys: List[str], value: Optional[Any]) -> Project:
     else:
         _insert_key(node, last, _convert(value, parent + (last,)), parent)
     return write_text_validated(recipe, _dump(doc))
+
+
+def set_update_source(path: Path, kind: Optional[str], ref: Optional[str] = None) -> Project:
+    """Name where new versions are looked for (`updates: <kind>: <ref>`), or with None nowhere.
+    One source at a time: another one that was named before goes."""
+    return set_value(path, ["updates"], {kind: ref} if kind and ref else None)
 
 
 def set_app_id(path: Path, app_id: str) -> Project:

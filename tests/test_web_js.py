@@ -161,6 +161,19 @@ draft.scripts.postinstall = "scripts/postinstall.sh";
         self.assertIn("# header comment", text)
         self.assertIn("appId: 3f0f2c6f-2d77-4d07-9f2a-09128b965c22     # set to update this app", text)
 
+    def test_update_feed(self):
+        feed = "https://example.com/appcast.xml"
+        d = self.project(RECIPES["commented"])
+        named = render_recipe(d, self.run_js(read_recipe(d), f'draft.updates_sparkle = "  {feed} ";'))
+        self.assertIn(f"\nupdates:\n  sparkle: {feed}\nidentifier:", named)
+        (d / "recipe.yaml").write_text(named)
+        self.assertEqual(render_recipe(d, self.run_js(read_recipe(d))), named)                       # opened and saved: unchanged
+        cleared = render_recipe(d, self.run_js(read_recipe(d), 'draft.updates_sparkle = "";'))
+        self.assertEqual(cleared, RECIPES["commented"])
+        bare = RECIPES["commented"].replace("identifier:", "updates:\nidentifier:", 1)             # named, nothing in it
+        (d / "recipe.yaml").write_text(bare)
+        self.assertEqual(render_recipe(d, self.run_js(read_recipe(d))), bare)
+
     def test_clearing_optional_values(self):
         d = self.project(RECIPES["extras"])
         out = self.run_js(read_recipe(d), """
@@ -428,6 +441,10 @@ api.get = async (url) => {{
 const view = macosView();
 view.selected = "demo";
 view.detail = JSON.parse(JSON.stringify(server));
+// After a new project, a save or an update the server is asked to look for new versions again:
+// recorded here, so the requests of the test itself stay the ones it made (TrackerViewTest runs the real one).
+const rechecks = [], realRecheck = view.recheckUpdates;
+view.recheckUpdates = () => {{ rechecks.push(view.selected); }};
 const result = (over) => ({{ level: "ok", message: "", group_id: null, display_name: null, kind: null, summary: "", ...over }});
 const checks = () => posts.filter((p) => p[0] === "/api/groups/check");
 const published = () => posts.filter((p) => p[0].endsWith("/publish")).length;
@@ -745,7 +762,7 @@ class UpdateViewTest(unittest.TestCase):
                     copy: u.copy_source, canRemove: view.updateCanRemoveOld };
   u.remove_old = true;
   await view.updateApply();
-  return { started, inspecting, compare, posts: posts.map((p) => [p[0], p[1]]), updater: view.updater, flow: view.flow,
+  return { started, inspecting, compare, posts: posts.map((p) => [p[0], p[1]]), updater: view.updater, flow: view.flow, rechecks,
            source: view.detail.source.name, toasts: toasts(), preview: view.planView && view.planHeadline, published: published() };
 """)
         self.assertEqual(r["started"], {"step": "source", "flow": True, "project": "demo"})
@@ -756,8 +773,10 @@ class UpdateViewTest(unittest.TestCase):
         self.assertEqual(r["posts"], [
             ["/api/macos/inspect", {"path": "/Users/a/Downloads/Demo-1.1.pkg"}],
             ["/api/macos/projects/demo/update?dry_run=true", {"incoming_id": "0123456789abcdef"}],
-            ["/api/macos/projects/demo/update", {"incoming_id": "0123456789abcdef", "copy_source": True, "remove_old": True}]])
+            ["/api/macos/projects/demo/update", {"incoming_id": "0123456789abcdef", "copy_source": True, "remove_old": True,
+                                                 "watch_feed": False}]])
         self.assertEqual((r["updater"], r["flow"], r["source"]), (None, False, "Demo-1.1.pkg"))
+        self.assertEqual(r["rechecks"], ["demo"])              # another installer: is there still something newer?
         self.assertEqual(r["toasts"], [["ok", "Demo-1.1.pkg is the installer now. Nothing has been changed in Intune yet."]])
         # straight on to the Publish preview; nothing is published without a second click
         self.assertEqual((r["preview"], r["published"]), ("A new package is built and uploaded to “Demo” in Intune.", 0))
@@ -784,7 +803,7 @@ class UpdateViewTest(unittest.TestCase):
     oldGone: await options({ old_source: { name: "Demo-1.0.pkg", exists: false, rel: "source/Demo-1.0.pkg" } }, { remove_old: true }),
   };
 """)
-        body = lambda **kw: {"incoming_id": "0123456789abcdef", **kw}        # noqa: E731
+        body = lambda **kw: {"incoming_id": "0123456789abcdef", "watch_feed": False, **kw}        # noqa: E731
         self.assertEqual(r["upload"], {"copy": True, "canRemove": True, "relation": "newer", "label": "In Intune now",
                                        "sent": body(copy_source=False, remove_old=True)})      # an upload is moved, not copied
         self.assertEqual(r["sameName"], {"copy": True, "canRemove": False, "relation": "same version", "label": "In Intune now",
@@ -916,6 +935,293 @@ class UpdateViewTest(unittest.TestCase):
         self.assertEqual(r["wizard"], ["inspect", "http://127.0.0.1:8000/Demo.dmg"])
         self.assertEqual(r["posts"], [{"url": link}, {"url": link}, {"url": "http://127.0.0.1:8000/Demo.dmg"}])
         self.assertEqual((r["unsigned"], r["nameless"]), ("Not signed", "Team (ABCDE12345)"))
+
+
+@unittest.skipUnless(JSC.exists(), "JavaScriptCore (jsc) not available")
+class TrackerViewTest(unittest.TestCase):
+    """New versions: what an update check found, on the page (the list flag, the note with "Get …",
+    the Source card, and the feed option in the wizard and in Update…)."""
+
+    FEED = "https://example.com/appcast.xml"
+    UPDATES = {"source": {"kind": "sparkle", "ref": FEED, "host": "example.com", "label": "update feed", "name": "example.com",
+                          "where": "at example.com"},
+               "checked": "2026-12-21T10:00:00+00:00", "error": None, "found_at": "2026-12-21T10:00:00+00:00",
+               "found": {"version": "1.1", "url": "https://dl.example.com/Demo-1.1.dmg", "notes_url": None, "published": None},
+               "get_url": "https://dl.example.com/Demo-1.1.dmg", "get_from": "sparkle",
+               "current_version": "1.0", "current_from": "intune", "state": "available", "notes": []}
+    DETAIL = {**UpdateViewTest.DETAIL, "updates": UPDATES, "download": None,
+              "installer": {"known": True, "kind": "app", "feed": None, "feed_looked": True}}
+    run_js = MacosViewTest.run_js
+    SETUP = UpdateViewTest.SETUP
+
+    def test_the_answer_in_words(self):
+        r = self.run_js("""
+  const words = (over) => {
+    view.detail.updates = over === null ? null : { ...server.updates, ...over };
+    return { line: view.trackLine, cls: view.trackClass, get: !!view.trackAvailable, have: view.trackHave, stale: !!view.trackStale };
+  };
+  return {
+    available: words({}),
+    staged: words({ state: "staged" }),
+    current: words({ state: "current", found: { version: "1.0" } }),
+    unknown: words({ state: "unknown", current_version: null, current_from: null }),
+    unchecked: words({ state: "unchecked", found: null, checked: null }),
+    error: words({ state: "error", found: null, error: "example.com answered 404 for the update feed" }),
+    stale: words({ error: "no connection to the server" }),
+    project: words({ current_from: "installer" }).have,
+    none: words(null),
+  };
+""")
+        self.assertEqual(r["available"], {"line": "1.1 is available", "cls": "ok-text", "get": True, "have": "In Intune: 1.0.", "stale": False})
+        self.assertEqual((r["staged"]["line"], r["staged"]["get"]), ("1.1 is in the project and not published yet", False))
+        self.assertEqual((r["current"]["line"], r["current"]["get"], r["current"]["cls"]), ("up to date (it offers 1.0)", False, ""))
+        self.assertEqual((r["unknown"]["line"], r["unknown"]["have"]), ("it offers 1.1; whether that is newer can't be told", ""))
+        self.assertEqual(r["unchecked"]["line"], "not asked yet")
+        self.assertEqual((r["error"]["line"], r["error"]["cls"], r["error"]["stale"]),
+                         ("could not be read (example.com answered 404 for the update feed)", "warn-text", False))
+        self.assertEqual((r["stale"]["line"], r["stale"]["stale"]), ("1.1 is available", True))      # the answer from before, said as such
+        self.assertEqual(r["project"], "In the project: 1.0.")
+        self.assertEqual(r["none"], {"line": "", "cls": "", "get": False, "have": "", "stale": False})
+
+    def test_what_an_unwatched_project_is_told(self):
+        r = self.run_js("""
+  const hint = (installer, over) => {
+    Object.assign(view.detail, { updates: null, installer, source: { name: "a.dmg", exists: true }, ...over });
+    return view.feedHint;
+  };
+  const out = {
+    found: hint({ known: true, kind: "app", feed: "https://example.com/appcast.xml", feed_looked: true }),
+    none: hint({ known: true, kind: "app", feed: null, feed_looked: true }),
+    pkg: hint({ known: true, kind: "pkg", feed: null, feed_looked: true }),
+    before: hint({ known: true, kind: "app", feed: null, feed_looked: false }),     // inspected before feeds were read
+    never: hint({ known: false, kind: null }),
+    missing: hint({ known: false, kind: null }, { source: { name: "a.dmg", exists: false } }),
+    watched: hint({ known: true, kind: "app", feed: "https://example.com/appcast.xml", feed_looked: true }, { updates: server.updates }),
+  };
+  // while editing: the feed the installer names is offered when the field holds something else
+  Object.assign(view.detail, { installer: { known: true, kind: "app", feed: "https://example.com/appcast.xml", feed_looked: true } });
+  await view.startEdit();
+  out.suggest = [view.feedSuggestion];
+  view.draft.updates_sparkle = "https://example.com/appcast.xml";
+  out.suggest.push(view.feedSuggestion);
+  view.draft = null;                       // as right after Save: the template is evaluated once more
+  out.suggest.push(view.feedSuggestion);
+  return out;
+""")
+        self.assertEqual({k: r[k] for k in ("found", "none", "pkg", "before", "never", "missing", "watched")},
+                         {"found": "found", "none": "none", "pkg": "pkg", "before": "ask", "never": "ask", "missing": "", "watched": ""})
+        self.assertEqual(r["suggest"], ["https://example.com/appcast.xml", "", ""])
+
+    def test_checks_while_the_page_is_open(self):
+        r = self.run_js("""
+  let answer = { checked: ["demo", "other"], available: ["demo"] }, lists = 0;
+  api.post = async (url, body) => { posts.push([url, body]); if (answer instanceof Error) throw answer; return answer; };
+  view.loadProjects = async () => { lists++; };
+  view.detail.updates = { ...server.updates, state: "unchecked", found: null };
+  view.detail.recipe.name = "Edited on screen";
+  await view.checkUpdates();
+  const first = { posts: posts.map((p) => p[0]), lists, state: view.detail.updates.state, name: view.detail.recipe.name };
+  await view.checkUpdates();                       // asked a moment ago: the server is not bothered again
+  const again = posts.length;
+  await view.checkUpdates(true);
+  const forced = posts[posts.length - 1][0];
+  answer = { checked: [], available: [] };         // nothing was due: nothing to reload
+  view._updatesAsked = 0;
+  await view.checkUpdates();
+  const quiet = lists;
+  answer = new Error("offline");                   // a failed look is silent, and the next occasion asks again
+  view._updatesAsked = 0;
+  await view.checkUpdates();
+  const retry = view._updatesAsked;
+  // something about the project changed: asked again at once, whatever the clock says
+  answer = { checked: [], available: [] };
+  await view.checkUpdates();
+  const before = posts.length;
+  realRecheck.call(view);
+  await settle();
+  return { first, again, forced, quiet, retry, rechecked: posts.length - before, toasts: toasts() };
+""")
+        self.assertEqual(r["first"], {"posts": ["/api/macos/updates/check"], "lists": 1, "state": "available", "name": "Edited on screen"})
+        self.assertEqual((r["again"], r["forced"], r["quiet"]), (1, "/api/macos/updates/check?force=true", 2))
+        self.assertEqual((r["retry"], r["rechecked"], r["toasts"]), (0, 1, []))
+
+    def test_check_now_watch_and_stop(self):
+        r = self.run_js("""
+  let lists = 0, fail = null;
+  view.loadProjects = async () => { lists++; };
+  api.post = async (url, body) => { posts.push([url, body]); if (fail) throw fail; return { updates: { ...server.updates, state: "current" }, update: {} }; };
+  api.put = async (url, body) => { posts.push([url, body]); if (fail) throw fail; return { ...server, updates: body.sparkle ? server.updates : null }; };
+  await view.checkNow();
+  const now = { state: view.detail.updates.state, lists, busy: view.updateChecking };
+  await view.watchFeed(null);
+  const stopped = { updates: view.detail.updates, toast: toasts().pop() };
+  await view.watchFeed("https://example.com/appcast.xml");
+  const watching = { host: view.detail.updates.source.host, toast: toasts().pop() };
+  fail = new Error("example.com answered 404 for the update feed");
+  await view.checkNow();
+  await view.watchFeed("https://example.com/appcast.xml");
+  return { now, stopped, watching, posts: posts.map((p) => [p[0], p[1]]), failed: toasts().slice(-2), busy: view.updateChecking };
+""")
+        self.assertEqual(r["now"], {"state": "current", "lists": 1, "busy": False})
+        self.assertEqual(r["stopped"], {"updates": None, "toast": ["ok", "No longer watching for new versions."]})
+        self.assertEqual(r["watching"], {"host": "example.com", "toast": ["ok", "Watching example.com for new versions."]})
+        self.assertEqual(r["posts"][:3], [["/api/macos/projects/demo/check", {}], ["/api/macos/projects/demo/updates", {"sparkle": None}],
+                                          ["/api/macos/projects/demo/updates", {"sparkle": "https://example.com/appcast.xml"}]])
+        self.assertEqual(r["failed"], [["err", "Could not look for a new version: example.com answered 404 for the update feed"],
+                                       ["err", "example.com answered 404 for the update feed"]])
+        self.assertFalse(r["busy"])
+
+    def test_get_takes_the_found_version_into_update(self):
+        r = self.run_js(self.SETUP + """
+  // "Get 1.1…": Update… opens and fetches the version right away
+  view.startUpdate(view.trackAvailable.get_url);
+  await settle();
+  const got = { step: view.updater.step, link: view.updater.link, offered: view.updater.offered, posts: posts.map((p) => [p[0], p[1]]) };
+  view.cancelUpdate();
+  // plain "Update…": the found version's link is in the field, nothing is fetched yet
+  posts.length = 0;
+  view.startUpdate();
+  const plain = { step: view.updater.step, url: view.updater.url, posts: posts.length };
+  view.cancelUpdate();
+  // nothing newer found: the recipe's own link, as before
+  view.detail.updates = { ...server.updates, state: "current" };
+  view.detail.download = { url: "https://example.com/latest", host: "example.com", last: null };
+  view.startUpdate();
+  const current = { url: view.updater.url, offered: view.updater.offered };
+  view.cancelUpdate();
+  view.startUpdate({ type: "click" });             // called with the click event: not a link
+  const event = { step: view.updater.step, url: view.updater.url };
+  return { got, plain, current, event };
+""")
+        link = "https://dl.example.com/Demo-1.1.dmg"
+        self.assertEqual(r["got"], {"step": "inspect", "link": link, "offered": {"version": "1.1", "url": link, "where": "at example.com"},
+                                    "posts": [["/api/macos/inspect", {"url": link}]]})
+        self.assertEqual(r["plain"], {"step": "source", "url": link, "posts": 0})
+        self.assertEqual(r["current"], {"url": "https://example.com/latest", "offered": None})
+        self.assertEqual(r["event"], {"step": "source", "url": "https://example.com/latest"})
+
+    def test_get_fetches_what_the_server_says(self):
+        r = self.run_js(self.SETUP + """
+  // the catalogue found the version, the recipe names its own download link: that one is fetched
+  Object.assign(view.detail.updates, { get_url: "https://dl.example.com/enterprise/Demo.pkg", get_from: "recipe",
+    source: { kind: "cask", ref: "demo", host: "formulae.brew.sh", label: "Homebrew cask catalogue", name: "demo", where: "in the Homebrew cask catalogue (demo)" } });
+  view.startUpdate();
+  const own = { url: view.updater.url, offered: view.updater.offered };
+  view.cancelUpdate();
+  // a version that names no usable installer: nothing to fetch, the recipe's link is offered as always
+  Object.assign(view.detail.updates, { get_url: null, get_from: null });
+  view.detail.download = { url: "https://example.com/latest", host: "example.com", last: null };
+  view.startUpdate();
+  return { own, none: { url: view.updater.url, offered: view.updater.offered } };
+""")
+        self.assertEqual(r["own"], {"url": "https://dl.example.com/enterprise/Demo.pkg", "offered": {
+            "version": "1.1", "url": "https://dl.example.com/enterprise/Demo.pkg", "where": "in the Homebrew cask catalogue (demo)"}})
+        self.assertEqual(r["none"], {"url": "https://example.com/latest", "offered": None})
+
+    def test_catalogue_search(self):
+        r = self.run_js("""
+  const gets = [], puts = [];
+  let answer = { q: "", results: [{ token: "demo", names: ["Demo"], why: ["installs Demo.app"] }], catalogue: { count: 2, stale: null } };
+  let hold = null;
+  api.get = async (url) => {
+    gets.push(url);
+    if (hold) await hold;
+    if (answer instanceof Error) throw answer;
+    return JSON.parse(JSON.stringify(answer));
+  };
+  let putAnswer = null;
+  api.put = async (url, body) => { puts.push([url, body]); if (putAnswer) throw putAnswer; return { ...server, updates: { ...server.updates, state: "current" } }; };
+  view.loadProjects = async () => {};
+  view.detail.updates = null;
+  await view.openCaskSearch();
+  const opened = { gets: [...gets], results: view.caskSearch.results.map((c) => c.token), loading: view.caskSearch.loading, loaded: view.caskSearch.loaded };
+  // typing: the answer to an earlier text is not shown over a later one
+  let release;
+  hold = new Promise((r) => { release = r; });
+  view.caskSearch.q = "chro";
+  const slow = view.caskSearchRun();
+  view.caskSearch.q = "chrome";
+  hold = null;
+  answer = { q: "chrome", results: [{ token: "google-chrome", names: ["Google Chrome"], why: [] }], catalogue: { count: 2, stale: null } };
+  await view.caskSearchRun();
+  answer = { q: "chro", results: [{ token: "chromium", names: [], why: [] }], catalogue: { count: 2, stale: null } };
+  release();
+  await slow;
+  const typed = { results: view.caskSearch.results.map((c) => c.token), loading: view.caskSearch.loading, last: gets[gets.length - 1] };
+  // a refused pick stays in the dialog; a pick that worked closes it and shows the project
+  putAnswer = new Error("'demo' already has a publish job (running)");
+  await view.pickCask("google-chrome");
+  const refused = { open: !!view.caskSearch, error: view.caskSearch.error, picking: view.caskSearch.picking };
+  putAnswer = null;
+  await view.pickCask("google-chrome");
+  const picked = { open: !!view.caskSearch, state: view.detail.updates.state, toast: toasts().pop(), puts };
+  // the catalogue can't be had
+  answer = new Error("formulae.brew.sh answered 503 for the Homebrew cask catalogue");
+  await view.openCaskSearch();
+  const failed = { error: view.caskSearch.error, results: view.caskSearch.results, loading: view.caskSearch.loading };
+  view.caskSearch = null;
+  await view.caskSearchRun();              // closed meanwhile: nothing happens
+  return { opened, typed, refused, picked, failed, quiet: gets.length };
+""")
+        self.assertEqual(r["opened"], {"gets": ["/api/macos/projects/demo/casks?q="], "results": ["demo"], "loading": False, "loaded": True})
+        self.assertEqual(r["typed"], {"results": ["google-chrome"], "loading": False, "last": "/api/macos/projects/demo/casks?q=chrome"})
+        self.assertEqual(r["refused"], {"open": True, "error": "'demo' already has a publish job (running)", "picking": None})
+        self.assertEqual(r["picked"], {"open": False, "state": "current", "toast": ["ok", "Watching the catalogue's entry google-chrome for new versions."],
+                                       "puts": [["/api/macos/projects/demo/updates", {"cask": "google-chrome"}]] * 2})
+        self.assertEqual(r["failed"], {"error": "formulae.brew.sh answered 503 for the Homebrew cask catalogue", "results": [], "loading": False})
+        self.assertEqual(r["quiet"], 4)
+
+    def test_the_feed_option_in_the_wizard_and_in_update(self):
+        r = self.run_js(self.SETUP + """
+  const FEED = "https://example.com/appcast.xml";
+  const created = [];
+  const realPost = api.post;
+  api.post = async (url, body) => {
+    if (url === "/api/macos/projects") { created.push(body.watch_feed); throw new Error("stop here"); }
+    return realPost(url, body);
+  };
+  const wizard = async (info, set) => {
+    view.newPackage();
+    await view.wizardChoose();
+    await detected({ ...INFO, prefix: "com.x.pkg", ...info });
+    const preset = view.wizard.form.watch_feed;
+    Object.assign(view.wizard.form, set || {});
+    await view.wizardCreate();
+    view.cancelWizard();
+    return preset;
+  };
+  const presets = [await wizard({ feed: FEED }), await wizard({ feed: FEED }, { watch_feed: false }), await wizard({ feed: null }),
+                   await wizard({ feed: null }, { watch_feed: true })];
+  const update = async (over, set) => {
+    checkAnswer = check(over);
+    view.startUpdate();
+    await view.flowChoose("updater");
+    await detected();
+    const seen = { offer: view.updateFeedOffer, preset: view.updater.watch_feed };
+    Object.assign(view.updater, set || {});
+    posts.length = 0;
+    await view.updateApply();
+    view.planView = null;
+    return { ...seen, sent: posts[0][1].watch_feed };
+  };
+  return {
+    presets, created,
+    unwatched: await update({ feed: FEED, feed_watched: null }),
+    declined: await update({ feed: FEED, feed_watched: null }, { watch_feed: false }),
+    other: await update({ feed: FEED, feed_watched: "https://example.org/old.xml" }),
+    switched: await update({ feed: FEED, feed_watched: "https://example.org/old.xml" }, { watch_feed: true }),
+    same: await update({ feed: FEED, feed_watched: FEED }, { watch_feed: true }),
+    none: await update({ feed: null, feed_watched: FEED }, { watch_feed: true }),
+  };
+""")
+        feed = self.FEED
+        self.assertEqual((r["presets"], r["created"]), ([True, True, False, False], [True, False, False, False]))
+        self.assertEqual(r["unwatched"], {"offer": feed, "preset": True, "sent": True})
+        self.assertEqual(r["declined"]["sent"], False)
+        self.assertEqual(r["other"], {"offer": feed, "preset": False, "sent": False})       # the recipe's own choice stays unless asked
+        self.assertEqual(r["switched"]["sent"], True)
+        self.assertEqual(r["same"], {"offer": "", "preset": False, "sent": False})
+        self.assertEqual(r["none"], {"offer": "", "preset": False, "sent": False})
 
 
 NETWORK_STUBS = """

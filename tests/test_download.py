@@ -173,15 +173,14 @@ class FetchTest(SiteCase):
         self.site.routes.update({
             "/page": {"body": b"<!DOCTYPE html><html>Download starts soon</html>", "headers": {"Content-Type": "text/html"}},
             "/App.dmg": {"body": b"<html>Please sign in</html>", "headers": {"Content-Type": "text/html; charset=utf-8"}},
-            "/App.zip": {"body": b"PK\x03\x04" + b"\0" * 100},
             "/App.pkg": {"body": b"not a package at all"},
             "/notes.txt": {"body": b"release notes"},
             "/empty.pkg": {"body": b""},
             "/half.pkg": {"body": b"xar!" + b"\0" * 5000, "short": 1000},
             "/away": {"location": "http://example.invalid/App.pkg"},
         })
-        for path, words in (("/page", "web page"), ("/App.dmg", "web page"), ("/App.zip", ".zip"),
-                            ("/App.pkg", "not an installer package"), ("/notes.txt", "neither a .dmg nor a .pkg"),
+        for path, words in (("/page", "web page"), ("/App.dmg", "web page"),
+                            ("/App.pkg", "not an installer package"), ("/notes.txt", "neither a .dmg, a .pkg nor a .zip"),
                             ("/empty.pkg", "empty file"), ("/half.pkg", "broke off"), ("/gone.pkg", "answered 404"),
                             ("/away", "redirects to a link that is not accepted")):
             with self.subTest(path=path):

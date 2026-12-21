@@ -62,6 +62,11 @@ function macosView() {
     importer: null,         // {step: apps|app, apps, filter, app (preview), form, ...}
     // Update…: a new installer for the open project (phase 2)
     updater: null,          // {step: source|inspect|compare, info, check, copy_source, remove_old, ...}
+    // new versions: what the recipe's update source said is part of the project (detail.updates, p.update)
+    updateChecking: false,  // "Check now" is asking
+    caskSearch: null,       // the open catalogue search: {q, loading, loaded, results, error, picking, catalogue}
+    _caskTimer: null,
+    _updatesAsked: 0,       // when the server was last told to look (it decides which projects are due)
 
     async init() {
       await this.loadProjects();
@@ -76,7 +81,8 @@ function macosView() {
       bus.addEventListener("server-back", () => { this.loadProjects(); if (!this.editing) this.loadDetail(); });
       this.$watch("assignSig", () => this.scheduleGroupCheck());
       Alpine.store("settings").unsavedGuards.push(() => this.editing && this.dirty);
-      window.addEventListener("focus", () => { if (!this.editing) this.loadProjects(); });
+      window.addEventListener("focus", () => { if (!this.editing) { this.loadProjects(); this.checkUpdates(); } });
+      this.checkUpdates();
       window.addEventListener("beforeunload", (ev) => { if (this.editing && this.dirty) { ev.preventDefault(); ev.returnValue = ""; } });
     },
 
@@ -161,6 +167,155 @@ function macosView() {
           if (this.selected === name) this.intuneError = e.message;
         }
       }
+    },
+
+    // -- new versions ------------------------------------------------------------------
+    // A project whose recipe names an update source (the app's own feed) is asked about now and
+    // then while the page is open. A check only reads: what it finds is shown, and "Get …" takes
+    // it through Update… and the publish preview like any other installer.
+    async checkUpdates(force = false) {
+      const now = Date.now();
+      if (!force && now - this._updatesAsked < 30 * 60 * 1000) return;
+      this._updatesAsked = now;
+      try {
+        const r = await api.post(`/api/macos/updates/check${force ? "?force=true" : ""}`, {});
+        if (!r.checked.length) return;
+        await this.loadProjects();
+        if (r.checked.includes(this.selected)) await this.reloadUpdates();
+      } catch {
+        this._updatesAsked = 0;       // a look in the background: the next occasion tries again
+      }
+    },
+    // The project's installer or update source may have changed (a new project, a saved edit, an
+    // update): the server asks whatever is due because of that. Not waited for.
+    recheckUpdates() {
+      this._updatesAsked = 0;
+      this.checkUpdates();
+    },
+    // Only the answer of the check: an open edit, or anything else on screen, is left alone.
+    async reloadUpdates() {
+      const name = this.selected;
+      try {
+        const d = await api.get(`/api/macos/projects/${encodeURIComponent(name)}`);
+        if (this.selected === name && this.detail && !d.error) this.detail.updates = d.updates;
+      } catch { /* the next load shows it */ }
+    },
+    async checkNow() {
+      const name = this.selected;
+      this.updateChecking = true;
+      try {
+        const r = await api.post(`/api/macos/projects/${encodeURIComponent(name)}/check`, {});
+        if (this.selected === name && this.detail) this.detail.updates = r.updates;
+        this.loadProjects();
+      } catch (e) {
+        Alpine.store("toast").error(`Could not look for a new version: ${e.message}`);
+      } finally {
+        this.updateChecking = false;
+      }
+    },
+    // Name the feed in the recipe (or, with null, none): the server asks it right away.
+    async watchFeed(feed) {
+      const name = this.selected;
+      this.updateChecking = true;
+      try {
+        const detail = await api.put(`/api/macos/projects/${encodeURIComponent(name)}/updates`, { sparkle: feed || null });
+        if (this.selected !== name) return;
+        Object.assign(this, { detail, detailError: null });
+        this.loadProjects();
+        Alpine.store("toast").show(feed ? `Watching ${this.linkHost(feed)} for new versions.` : "No longer watching for new versions.", "ok");
+      } catch (e) {
+        Alpine.store("toast").error(e.message);
+      } finally {
+        this.updateChecking = false;
+      }
+    },
+    // The Homebrew cask catalogue, for an app without a feed of its own: the server looks for entries
+    // that install this app (file name, bundle id, name); what is typed narrows the list. Picking one
+    // names it in the recipe, as watchFeed() does with a feed.
+    async openCaskSearch() {
+      this.caskSearch = { project: this.selected, q: "", loading: false, loaded: false, results: [], error: null, picking: null, catalogue: null };
+      await this.caskSearchRun();
+    },
+    caskSearchInput(text) {
+      if (!this.caskSearch) return;
+      this.caskSearch.q = text;
+      clearTimeout(this._caskTimer);
+      this._caskTimer = setTimeout(() => this.caskSearchRun(), 300);
+    },
+    async caskSearchRun() {
+      const s = this.caskSearch;
+      if (!s) return;
+      const q = s.q.trim();
+      Object.assign(s, { loading: true, error: null });
+      try {
+        const r = await api.get(`/api/macos/projects/${encodeURIComponent(s.project)}/casks?q=${encodeURIComponent(q)}`);
+        if (this.caskSearch !== s || s.q.trim() !== q) return;       // closed, or typed on meanwhile
+        Object.assign(s, { results: r.results, catalogue: r.catalogue, loaded: true });
+      } catch (e) {
+        if (this.caskSearch === s) Object.assign(s, { error: e.message, results: [] });
+      } finally {
+        if (this.caskSearch === s && s.q.trim() === q) s.loading = false;
+      }
+    },
+    async pickCask(token) {
+      const s = this.caskSearch;
+      if (!s || s.picking !== null) return;
+      s.picking = token;
+      try {
+        const detail = await api.put(`/api/macos/projects/${encodeURIComponent(s.project)}/updates`, { cask: token });
+        if (this.caskSearch !== s) return;
+        this.caskSearch = null;
+        if (this.selected === s.project) Object.assign(this, { detail, detailError: null });
+        this.loadProjects();
+        Alpine.store("toast").show(`Watching the catalogue's entry ${token} for new versions.`, "ok");
+      } catch (e) {
+        if (this.caskSearch === s) Object.assign(s, { picking: null, error: e.message });
+      }
+    },
+    // The check's answer in words (the templates only place them).
+    get tracked() { return this.detail?.updates || null; },
+    get trackAvailable() { return this.tracked?.state === "available" ? this.tracked : null; },
+    get trackLine() {
+      const u = this.tracked;
+      if (!u) return "";
+      const v = u.found?.version;
+      return {
+        unchecked: "not asked yet",
+        error: `could not be read (${u.error})`,
+        available: `${v} is available`,
+        staged: `${v} is in the project and not published yet`,
+        current: `up to date (it offers ${v})`,
+        unknown: `it offers ${v}; whether that is newer can't be told`,
+      }[u.state] || "";
+    },
+    get trackClass() {
+      return { available: "ok-text", error: "warn-text" }[this.tracked?.state] || "";
+    },
+    // An earlier answer is shown although the last look failed.
+    get trackStale() {
+      const u = this.tracked;
+      return u && u.error && u.state !== "error" ? `The last check failed (${u.error}); this is the answer of ${fmt.date(u.found_at)}.` : "";
+    },
+    get trackHave() {
+      const u = this.tracked;
+      if (!u?.current_version) return "";
+      return `${u.current_from === "intune" ? "In Intune" : "In the project"}: ${u.current_version}.`;
+    },
+    // Not watched: what the installer says about a feed. "found" (detail.installer.feed), "ask"
+    // (not looked at yet: an inspection finds out), "pkg" / "none" (nothing to find).
+    get feedHint() {
+      const d = this.detail;
+      if (!d || d.updates) return "";
+      const ins = d.installer || {};
+      if (ins.feed) return "found";
+      if (d.source?.exists === false) return "";
+      if (!ins.known || !ins.feed_looked) return "ask";
+      return ins.kind === "pkg" ? "pkg" : "none";
+    },
+    // While editing: the feed the installer names, when the field holds something else.
+    get feedSuggestion() {
+      const feed = this.detail?.installer?.feed;
+      return this.editing && this.draft && feed && String(this.draft.updates_sparkle || "").trim() !== feed ? feed : "";
     },
 
     // -- derived ---------------------------------------------------------------------
@@ -380,11 +535,11 @@ function macosView() {
     // Choosing and inspecting an installer: the first steps of the wizard and of Update….
     // `key` names the flow's state ("wizard" or "updater"): step source -> inspect -> flowDetected().
     async flowChoose(key) {
-      const path = await Alpine.store("picker").open({ title: "Choose the installer (.dmg, .pkg or .app)", accept: "installer" });
+      const path = await Alpine.store("picker").open({ title: "Choose the installer (.dmg, .pkg, .app or .zip)", accept: "installer" });
       if (path && this[key]) await this.flowInspect(key, { path }, path);
     },
     async flowPickUpload(key) {
-      const [file] = await this.pickFiles(".dmg,.pkg,.mpkg");
+      const [file] = await this.pickFiles(".dmg,.pkg,.mpkg,.zip");
       if (file && this[key]) await this.flowUpload(key, file);
     },
     flowDrop(key, ev) {
@@ -398,10 +553,15 @@ function macosView() {
       const url = (w.url || "").trim();
       if (!url) return;
       if (!/^https:\/\/[^\s/]+\/\S*$/i.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/\S*$/i.test(url)) {
-        w.error = "Enter the https link to a .dmg or .pkg, like https://example.com/downloads/App.dmg.";
+        w.error = "Enter the https link to a .dmg, .pkg or .zip, like https://example.com/downloads/App.dmg.";
         return;
       }
       await this.flowInspect(key, { url }, null);
+    },
+    // "Zip archive containing an app": what was chosen, and what it holds.
+    sourceTypeText(type, kind) {
+      const what = { dmg: "Disk image", pkg: "Installer package", mpkg: "Installer package", app: "Application", zip: "Zip archive" }[type] || "Installer";
+      return type === "dmg" || type === "zip" ? `${what} containing ${kind === "app" ? "an app" : "a pkg"}` : what;
     },
     linkHost(url) { return (/^[a-z]+:\/\/([^/:?#]+)/i.exec(url || "") || [])[1] || ""; },
     signerText(signer) {
@@ -459,7 +619,7 @@ function macosView() {
       Object.assign(this.wizard, {
         step: "details", info,
         form: { name: s.name, folder: s.folder, identifier: s.identifier, publisher: s.publisher,
-                display_name: s.name, description: "", copy_source: false },
+                display_name: s.name, description: "", copy_source: false, watch_feed: !!info.feed },
       });
     },
     wizardSlug(name) { return (name || "").toLowerCase().replace(/[^a-z0-9]+/g, "") || "app"; },
@@ -486,6 +646,7 @@ function macosView() {
           display_name: f.display_name, description: f.description,
           version: info.apps[0]?.version || info.pkg_version || null,
           source_path: info.uploaded ? null : info.source, incoming_id: info.incoming_id, copy_source: f.copy_source,
+          watch_feed: !!info.feed && f.watch_feed,
         });
         this.wizard = null;
         await this.showCreated(detail);
@@ -505,6 +666,7 @@ function macosView() {
       try { localStorage.setItem("macpkg.macos.project", detail.name); } catch { /* ignore */ }
       Object.assign(this, { detail, detailError: null, iconBust: Date.now(), script: null, showYaml: false,
                             forceUpload: false, sign: "default" });
+      this.recheckUpdates();
     },
 
     // -- import from Intune (phase 2) ----------------------------------------------------
@@ -605,7 +767,8 @@ function macosView() {
     // -- Update…: a new installer for the open project (phase 2) -----------------------------
     // source: choose or drop it -> inspect -> compare: its version against what is in Intune ->
     // the recipe points at it -> the Publish preview opens.
-    startUpdate() {
+    // url: the installer to fetch right away (the version an update check found).
+    startUpdate(url = null) {
       if (!this.detail || this.busy) return;
       if (this.editing && this.dirty && !confirm("Discard unsaved changes?")) return;
       this.editing = false;
@@ -613,10 +776,15 @@ function macosView() {
       this.cancelWizard();
       this.importer = null;
       this.cancelUpdate();
-      // The recipe's download link is offered again: a "latest" link serves the next version in the same place.
+      // The link field starts with the newer version an update check found, else with the recipe's
+      // download link: a "latest" link serves the next version in the same place.
+      const offer = this.trackAvailable;
+      const link = typeof url === "string" && url ? url : null;
       this.updater = { step: "source", project: this.selected, error: null, upload: null, info: null, check: null,
-                       url: this.detail.download?.url || "", link: null,
-                       copy_source: false, remove_old: false, applying: false, dropActive: false };
+                       url: link || offer?.get_url || this.detail.download?.url || "", link: null,
+                       offered: offer?.get_url ? { version: offer.found.version, url: offer.get_url, where: offer.source.where } : null,
+                       copy_source: false, remove_old: false, watch_feed: false, applying: false, dropActive: false };
+      if (link) this.flowUrl("updater");
     },
     cancelUpdate() {
       if (this.updater?._es) this.updater._es.close();
@@ -629,7 +797,9 @@ function macosView() {
         const check = await api.post(`/api/macos/projects/${encodeURIComponent(u.project)}/update?dry_run=true`,
           { incoming_id: info.incoming_id });
         if (this.updater !== u) return;
-        Object.assign(u, { step: "compare", info, check, copy_source: !!check.copy_default, remove_old: false });
+        // A feed the new version names is watched from now on, unless the recipe watches another one.
+        Object.assign(u, { step: "compare", info, check, copy_source: !!check.copy_default, remove_old: false,
+                           watch_feed: !!check.feed && !check.feed_watched });
       } catch (e) {
         if (this.updater === u) Object.assign(u, { step: "source", error: e.message });
       }
@@ -642,6 +812,11 @@ function macosView() {
     },
     get updateCurrentLabel() {
       return { intune: "In Intune now", installer: "In the project now" }[this.updater?.check?.current_from] || "So far";
+    },
+    // The update feed the new installer names, when the recipe doesn't watch it already.
+    get updateFeedOffer() {
+      const c = this.updater?.check;
+      return c && c.feed && c.feed !== c.feed_watched ? c.feed : "";
     },
     // The previous installer can be deleted when it is a file of its own inside the project folder.
     get updateCanRemoveOld() {
@@ -665,12 +840,14 @@ function macosView() {
       try {
         const detail = await api.post(`/api/macos/projects/${encodeURIComponent(u.project)}/update`,
           { incoming_id: u.info.incoming_id, copy_source: !u.check.uploaded && u.copy_source,
-            remove_old: this.updateCanRemoveOld && u.remove_old });
+            remove_old: this.updateCanRemoveOld && u.remove_old,
+            watch_feed: !!this.updateFeedOffer && u.watch_feed });
         if (this.updater !== u) return;
         this.updater = null;
         Object.assign(this, { detail, detailError: null, iconBust: Date.now(), script: null, showYaml: false });
         this.loadProjects();
         this.loadLive();
+        this.recheckUpdates();
         Alpine.store("toast").show(`${detail.source.name} is the installer now. Nothing has been changed in Intune yet.`, "ok", 7000);
         if (detail.app_id && Alpine.store("auth").configured) await this.publish();   // straight on to the preview
       } catch (e) {
@@ -735,6 +912,7 @@ function macosView() {
         Alpine.store("toast").show("Saved", "ok");
         this.loadProjects();
         this.loadLive();
+        this.recheckUpdates();
       } catch (e) {
         Alpine.store("toast").error(e.message);
       } finally {
@@ -777,13 +955,13 @@ function macosView() {
       });
     },
     async uploadSource() {
-      const [file] = await this.pickFiles(".dmg,.pkg,.mpkg");
+      const [file] = await this.pickFiles(".dmg,.pkg,.mpkg,.zip");
       if (!file) return;
       const r = await this.uploadOne("source", file);
       if (r) this.draft.source = r.rel;
     },
     async chooseSource() {
-      const path = await Alpine.store("picker").open({ title: "Choose the installer (.dmg, .pkg or .app)", accept: "installer" });
+      const path = await Alpine.store("picker").open({ title: "Choose the installer (.dmg, .pkg, .app or .zip)", accept: "installer" });
       if (path) this.draft.source = path;
     },
 

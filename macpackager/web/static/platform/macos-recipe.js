@@ -20,6 +20,7 @@ function macosDraftFromRecipe(recipe) {
     identifier: r.identifier ?? "",
     version: r.version ?? "",
     app_install_dir: r.app_install_dir ?? "",
+    updates_sparkle: (r.updates || {}).sparkle ?? "",      // the app's update feed that is watched
     files: (r.files || []).map((f) => ({ src: f.src ?? "", dest: f.dest ?? "", mode: f.mode ?? "" })),
     scripts: { preinstall: (r.scripts || {}).preinstall ?? "", postinstall: (r.scripts || {}).postinstall ?? "" },
     signing: {
@@ -62,6 +63,13 @@ function macosRecipeFromDraft(draft, original) {
   out.identifier = str(draft.identifier);
   setOpt(out, "version", str(draft.version));
   setOpt(out, "app_install_dir", str(draft.app_install_dir));
+
+  // Where new versions are looked for. A bare `updates:` in the file stays as it is.
+  const updates = { ...(orig.updates || {}) };
+  setOpt(updates, "sparkle", str(draft.updates_sparkle));
+  if (Object.keys(updates).length) out.updates = updates;
+  else if (has(orig, "updates") && orig.updates == null) out.updates = orig.updates;
+  else delete out.updates;
 
   const files = draft.files
     .filter((f) => str(f.src) || str(f.dest))

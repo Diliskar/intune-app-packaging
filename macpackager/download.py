@@ -1,6 +1,6 @@
 """An installer from a link instead of a file on this Mac.
 
-  got = fetch(url, folder, reporter)      # the .dmg or .pkg, in `folder`
+  got = fetch(url, folder, reporter)      # the .dmg, .pkg or .zip, in `folder`
   got.record()                            # what the project's state keeps about it
   unchanged(probe(url), record)           # does the link still serve that file? (no download)
 
@@ -26,7 +26,7 @@ from . import __version__
 from .events import ProgressLike, as_reporter
 from .util import PackagingError
 
-SUFFIXES = (".dmg", ".pkg", ".mpkg")
+SUFFIXES = (".dmg", ".pkg", ".mpkg", ".zip")
 TIMEOUT = (15, 60)                      # connect, read (between two chunks)
 CHUNK = 1024 * 1024
 USER_AGENT = f"macpackager/{__version__}"
@@ -99,7 +99,7 @@ def _reason(exc: Exception) -> str:
     return type(exc).__name__
 
 
-def _open(url: str, method: str, session=None):
+def _open(url: str, method: str, session=None, headers: Optional[dict] = None):
     """Ask for `url`, following redirects one by one: each is checked before anything is sent to it,
     so a redirect can't lead the download off https. Returns the open response (`.url`: where it ended)."""
     import requests
@@ -108,7 +108,7 @@ def _open(url: str, method: str, session=None):
         try:
             response = (session or requests).request(
                 method, here, stream=True, timeout=TIMEOUT, allow_redirects=False,
-                headers={"User-Agent": USER_AGENT, "Accept": "*/*", "Accept-Encoding": "identity"})
+                headers={"User-Agent": USER_AGENT, "Accept": "*/*", "Accept-Encoding": "identity", **(headers or {})})
         except requests.exceptions.RequestException as exc:
             raise PackagingError(f"could not reach {host_of(here)}: {_reason(exc)}") from None
         location = response.headers.get("Location")
@@ -176,22 +176,22 @@ def _sniff(path: Path) -> Optional[str]:
 
 
 def _installer_name(name: str, path: Path, content_type: str, host: str) -> str:
-    """The name the installer is kept under; raises if the file is no .dmg or .pkg."""
+    """The name the installer is kept under; raises if the file is no .dmg, .pkg or .zip.
+    Whether a .zip holds an installer is found out when it is inspected (sources.open_source)."""
     kind = _sniff(path)
     if kind == "html" or (kind is None and content_type.startswith("text/html")):
         raise PackagingError(f"the link leads to a web page at {host}, not to an installer: "
-                             "use the direct link to the .dmg or .pkg")
-    if kind == "zip" or name.lower().endswith(".zip"):
-        raise PackagingError("the link serves a .zip, which can't be opened yet: download it, unpack it and "
-                             "choose the .app, .dmg or .pkg that is inside")
+                             "use the direct link to the .dmg, .pkg or .zip")
     if name.lower().endswith(SUFFIXES):
         if name.lower().endswith((".pkg", ".mpkg")) and kind != ".pkg":
             raise PackagingError(f"{name} from {host} is not an installer package (it does not start like one)")
+        if name.lower().endswith(".zip") and kind != "zip":
+            raise PackagingError(f"{name} from {host} is not a zip archive (it does not start like one)")
         return name
-    if kind in (".pkg", ".dmg"):                    # a link like /download?platform=mac
+    if kind in (".pkg", ".dmg", "zip"):             # a link like /download?platform=mac
         stem = name.rsplit(".", 1)[0] if "." in name else name
-        return f"{stem or 'download'}{kind}"
-    raise PackagingError(f"the link serves {name!r}, which is neither a .dmg nor a .pkg")
+        return f"{stem or 'download'}{kind if kind.startswith('.') else '.zip'}"
+    raise PackagingError(f"the link serves {name!r}, which is neither a .dmg, a .pkg nor a .zip")
 
 
 def fetch(url: str, folder: Path, progress: ProgressLike = None, session=None) -> Download:

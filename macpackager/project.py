@@ -52,6 +52,17 @@ class IntuneSettings:
 
 
 @dataclass
+class UpdateSource:
+    """Where new versions of the app are looked for (tracker.py)."""
+    kind: str  # "sparkle": the app's own update feed; "cask": its entry in the Homebrew cask catalogue
+    ref: str   # sparkle: the feed's address; cask: the entry's name ("token"), e.g. google-chrome
+
+
+UPDATE_SOURCES = ("sparkle", "cask")
+CASK_TOKEN = re.compile(r"^[a-z0-9][a-z0-9@+._-]{0,99}$")
+
+
+@dataclass
 class Project:
     base_dir: Path
     name: str
@@ -68,6 +79,7 @@ class Project:
     intune: Optional[IntuneSettings] = None
     recipe: Optional[Path] = None  # the recipe file this project was loaded from
     download_url: Optional[str] = None  # where the installer comes from (download.py); `source` is the file
+    updates: Optional[UpdateSource] = None  # where new versions are looked for; None = nowhere
 
     @property
     def has_customisations(self) -> bool:
@@ -135,6 +147,33 @@ def load_project(recipe: Path) -> Project:
             raise PackagingError(f"download.url must be a link, got {download_url!r}")
         download_url = check_url(download_url)
 
+    updates = data.get("updates")
+    if updates is not None and not isinstance(updates, dict):
+        raise PackagingError("updates must be a mapping that names where new versions are looked for, e.g.\n"
+                             "updates:\n  sparkle: https://example.com/appcast.xml")
+    update_source = None
+    named = [k for k in (updates or {}) if (updates or {}).get(k) is not None]
+    unknown = [k for k in named if k not in UPDATE_SOURCES]
+    if unknown:
+        raise PackagingError(f"updates: unknown source {unknown[0]!r} (known: {', '.join(UPDATE_SOURCES)})")
+    if len(named) > 1:
+        raise PackagingError(f"updates: name one source, not {len(named)} ({', '.join(named)})")
+    if named and named[0] == "cask":
+        ref = updates["cask"]
+        if not isinstance(ref, str) or not CASK_TOKEN.match(ref.strip()):
+            raise PackagingError(f"updates.cask must be the name of an entry in the Homebrew cask catalogue, "
+                                 f"like google-chrome; got {ref!r}")
+        update_source = UpdateSource(kind="cask", ref=ref.strip())
+    elif named:
+        from .download import check_url
+        ref = updates[named[0]]
+        if not isinstance(ref, str):
+            raise PackagingError(f"updates.{named[0]} must be a link, got {ref!r}")
+        try:
+            update_source = UpdateSource(kind=named[0], ref=check_url(ref))
+        except PackagingError as exc:
+            raise PackagingError(f"updates.{named[0]}: {exc}") from None
+
     scripts = data.get("scripts") or {}
     project = Project(
         base_dir=base,
@@ -150,6 +189,7 @@ def load_project(recipe: Path) -> Project:
         signing_identity=(data.get("signing") or {}).get("identity"),
         recipe=recipe,
         download_url=download_url,
+        updates=update_source,
     )
     for script in (project.preinstall, project.postinstall):
         if script and not script.is_file():

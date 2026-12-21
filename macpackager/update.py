@@ -19,7 +19,7 @@ from typing import List, Optional
 
 from .project import Project, load_project
 from .sources import contents_primary
-from .state import load_contents, load_download, load_state, save_contents, save_download
+from .state import load_contents, load_download, load_state, load_update_check, save_contents, save_download
 from .util import PackagingError
 
 
@@ -53,6 +53,8 @@ class UpdateCheck:
     relation: str = "unknown"                # newer | same | older | unknown
     version_pinned: Optional[str] = None     # the recipe's own `version:`, which follows the new installer
     new_signer: Optional[dict] = None        # {"team_id", "name"}: who signed it; None = unsigned or unknown
+    feed: Optional[str] = None               # the update feed the new installer's app names, if any
+    feed_watched: Optional[str] = None       # the feed the recipe watches (updates: sparkle:), if any
     current_signer: Optional[dict] = None    # the same for the installer so far, if that is on record
     warnings: List[str] = field(default_factory=list)
 
@@ -66,6 +68,29 @@ def signer_text(signer: Optional[dict]) -> str:
     return f"{signer.get('name') or 'team'} ({signer['team_id']})"
 
 
+def current_package(project: Project) -> tuple:
+    """(version, bundle id, where) of what a new version is compared with: the package in Intune
+    (where "intune": the one uploaded last for the recipe's appId), else the project's own
+    installer ("installer"), else unknown (where None)."""
+    state = load_state(project)
+    own_bundle, own_version = contents_primary(load_contents(project))
+    app_id = project.intune.app_id if project.intune else None
+    if app_id and state.get("app_id") == app_id and state.get("version"):
+        return str(state["version"]), state.get("bundle_id") or own_bundle, "intune"
+    if own_version:
+        return own_version, own_bundle, "installer"
+    return None, own_bundle, None
+
+
+def found_by_check(project: Project, download: Optional[dict]) -> Optional[dict]:
+    """What the last update check found (tracker.Found as a dict), if `download` is the installer it
+    pointed at; else None. Such a link belongs to one version: it is not the recipe's download link."""
+    found = (load_update_check(project) or {}).get("found")
+    if not download or not isinstance(found, dict) or not found.get("url") or download.get("url") != found["url"]:
+        return None
+    return found
+
+
 def check_update(project: Project, contents: dict, installer_name: str,
                  download: Optional[dict] = None) -> UpdateCheck:
     """Compare a new installer (`contents`: sources.describe_contents) with what the project has now.
@@ -75,18 +100,14 @@ def check_update(project: Project, contents: dict, installer_name: str,
     new_bundle, new_version = contents_primary(contents)
     state = load_state(project)
     own = load_contents(project)
-    own_bundle, own_version = contents_primary(own)
     app_id = project.intune.app_id if project.intune else None
-    if app_id and state.get("app_id") == app_id and state.get("version"):
-        current_version, current_bundle, where = str(state["version"]), state.get("bundle_id") or own_bundle, "intune"
-    elif own_version:
-        current_version, current_bundle, where = own_version, own_bundle, "installer"
-    else:
-        current_version, current_bundle, where = None, own_bundle, None
+    current_version, current_bundle, where = current_package(project)
     check = UpdateCheck(installer=installer_name, kind=contents.get("kind"), inner=contents.get("inner"),
                         new_version=new_version, new_bundle_id=new_bundle, current_version=current_version,
                         current_bundle_id=current_bundle, current_from=where, current_source=project.source.name,
-                        version_pinned=project.version, new_signer=contents.get("signer") or None)
+                        version_pinned=project.version, new_signer=contents.get("signer") or None,
+                        feed=contents.get("feed") or None,
+                        feed_watched=project.updates.ref if project.updates and project.updates.kind == "sparkle" else None)
     # Who signed the installer so far: recorded with the upload, else what an inspection of the
     # project's own installer found. Unknown for packages that were uploaded before this was kept.
     recorded = state.get("signer") if where == "intune" else None
@@ -116,6 +137,15 @@ def check_update(project: Project, contents: dict, installer_name: str,
     if old_team and new_team != old_team:
         check.warnings.append(f"this installer is signed by {signer_text(check.new_signer)}, the one so far by "
                               f"{signer_text(check.current_signer)}: make sure it really comes from the vendor")
+    if check.feed and check.feed_watched and check.feed != check.feed_watched:
+        from .download import host_of
+        check.warnings.append(f"this version names another update feed ({host_of(check.feed)}) than the one the "
+                              f"recipe watches ({host_of(check.feed_watched)})")
+    listed = (found_by_check(project, download) or {}).get("sha256")
+    if listed and download.get("sha256") and listed != download["sha256"]:
+        check.warnings.insert(0, "the downloaded file is not the one the catalogue lists (its checksum differs): the "
+                                 "vendor may have replaced the file, or the link leads somewhere else. Look at who "
+                                 "signed it before you publish")
     last = load_download(project)
     if download and last and download.get("sha256") and download["sha256"] == last.get("sha256"):
         check.warnings.insert(0, f"the link serves the same file as at the last download ({str(last.get('at', ''))[:10]}): "
@@ -136,16 +166,18 @@ def _remove(path: Path) -> None:
 
 def apply_update(project: Project, installer: Path, *, copy: bool = False, move: bool = False,
                  contents: Optional[dict] = None, remove_old: bool = False,
-                 download: Optional[dict] = None) -> Project:
+                 download: Optional[dict] = None, watch_feed: bool = False) -> Project:
     """Make `installer` the project's installer. Returns the project as it is afterwards.
 
     copy / move: put the file into the project's source/ folder (replacing one of the same
     name); otherwise the recipe points at it where it is. contents: what an inspection found
     in it, kept for the payload tree and the publish preview. remove_old: delete the previous
     installer, if it was a different file inside the project folder. download: the record of the
-    installer's download; its link becomes the recipe's `download: url:`.
+    installer's download; its link becomes the recipe's `download: url:`, unless it is the link an
+    update check found (that one is good for one version only). watch_feed: the update
+    feed the installer's app names (contents["feed"]) becomes the recipe's `updates: sparkle:`.
     """
-    from .recipe_io import set_value
+    from .recipe_io import set_update_source, set_value
 
     if not project.recipe:
         raise PackagingError("the project has no recipe file")
@@ -184,8 +216,12 @@ def apply_update(project: Project, installer: Path, *, copy: bool = False, move:
     new_version = contents_primary(contents)[1]
     if project.version and new_version and project.version != new_version:
         set_value(project.recipe, ["version"], new_version)
-    if download and download.get("url") and download["url"] != project.download_url:
+    if download and download.get("url") and download["url"] != project.download_url \
+            and not found_by_check(project, download):
         set_value(project.recipe, ["download", "url"], download["url"])
+    feed = (contents or {}).get("feed")
+    if watch_feed and feed and not (project.updates and project.updates.kind == "sparkle" and project.updates.ref == feed):
+        set_update_source(project.recipe, "sparkle", feed)
     updated = load_project(project.recipe)
     if contents:
         try:

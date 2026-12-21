@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -16,6 +17,9 @@ from .project import Project
 
 STATE_FILE = ".macpackager-state.json"
 _CHUNK = 1024 * 1024
+# The page's server changes a state file from more than one thread (a publish job, an update
+# check in the background): each change reads the file, changes one part and writes it back.
+_LOCK = threading.RLock()
 
 
 def _hash_path(h, path: Path) -> None:
@@ -67,10 +71,22 @@ def load_state(project: Project) -> dict:
         return {}
 
 
+def _write(project: Project, state: dict) -> None:
+    """Replace the state file in one step, so nobody ever reads half of it."""
+    path = project.base_dir / STATE_FILE
+    tmp = path.with_name(f"{STATE_FILE}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(state, indent=2) + "\n")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def save_state(project: Project, **values) -> None:
-    state = load_state(project)
-    state.update(values, updated=datetime.now(timezone.utc).isoformat(timespec="seconds"))
-    (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
+    with _LOCK:
+        state = load_state(project)
+        state.update(values, updated=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        _write(project, state)
 
 
 # -- upload history ---------------------------------------------------------------------
@@ -135,7 +151,8 @@ def save_import(project: Project, app_id: str, content_version: Optional[str], v
              "bundle_id": bundle_id,
              "imported": {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                           "warnings": list(warnings or [])}}
-    (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
+    with _LOCK:
+        _write(project, state)
 
 
 def import_warnings(project: Project) -> list:
@@ -165,9 +182,10 @@ def save_contents(project: Project, contents: dict) -> None:
     sig = source_signature(project.source)
     if sig is None:
         return
-    state = load_state(project)
-    state["installer"] = {**contents, "sig": sig}
-    (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
+    with _LOCK:
+        state = load_state(project)
+        state["installer"] = {**contents, "sig": sig}
+        _write(project, state)
 
 
 def load_contents(project: Project) -> Optional[dict]:
@@ -184,18 +202,40 @@ def load_contents(project: Project) -> Optional[dict]:
 
 def save_download(project: Project, record: Optional[dict]) -> None:
     """Keep download.Download.record() of the project's installer. `updated` is left alone."""
-    state = load_state(project)
-    if record:
-        state["download"] = dict(record)
-    else:
-        state.pop("download", None)
-    (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
+    with _LOCK:
+        state = load_state(project)
+        if record:
+            state["download"] = dict(record)
+        else:
+            state.pop("download", None)
+        _write(project, state)
 
 
 def load_download(project: Project) -> Optional[dict]:
     """The record of the last download, None if the installer was never downloaded."""
     record = load_state(project).get("download")
     return record if isinstance(record, dict) and record.get("url") else None
+
+
+# -- the last look for a new version (tracker.py) ------------------------------------------
+# What the update source said when it was asked last, so the page and the command line can show
+# it without asking again. Never a fact about the project: only what was found, and when.
+
+def save_update_check(project: Project, record: Optional[dict]) -> None:
+    """Keep tracker.check()'s answer. `updated` (the last upload) is left alone."""
+    with _LOCK:
+        state = load_state(project)
+        if record:
+            state["update_check"] = dict(record)
+        else:
+            state.pop("update_check", None)
+        _write(project, state)
+
+
+def load_update_check(project: Project) -> Optional[dict]:
+    """The answer of the last check, None if there was none."""
+    record = load_state(project).get("update_check")
+    return record if isinstance(record, dict) and record.get("at") else None
 
 
 # -- cached fingerprint (web UI: project list refreshes often, sources can be GBs) --

@@ -115,6 +115,7 @@
                 <span class="project-main">
                   <span class="project-name" x-text="p.display_name"></span>
                   <span class="muted small" x-text="p.name + ' · ' + (p.version ? 'v' + p.version : (p.status === 'error' ? 'problem' : 'not published'))"></span>
+                  <span class="small update-flag" x-show="p.update?.state === 'available'" x-text="'↑ ' + (p.update?.version || '') + ' available'"></span>
                 </span>
                 <span class="dot" :class="status(p.status).cls" :title="status(p.status).label + ': ' + (p.message || '')"></span>
                 <span class="spinner" x-show="p.active_job" title="job running"></span>
@@ -268,7 +269,7 @@
             <template x-if="updater.step === 'source'">
               <div class="card dropzone" :class="{ dropping: updater.dropActive }"
                    @dragover.prevent="updater.dropActive = true" @dragleave.self="updater.dropActive = false" @drop.prevent.stop="flowDrop('updater', $event)">
-                <p class="drop-title">Drop the new .dmg or .pkg here</p>
+                <p class="drop-title">Drop the new .dmg, .pkg or .zip here</p>
                 <div class="row center">
                   <button class="primary" @click="flowChoose('updater')">Choose from this Mac…</button>
                   <button @click="flowPickUpload('updater')">Upload…</button>
@@ -278,7 +279,9 @@
                          @keydown.enter.prevent="flowUrl('updater')" aria-label="Download link">
                   <button :disabled="!updater.url.trim()" @click="flowUrl('updater')">Download</button>
                 </div>
-                <p class="muted small" x-show="detail?.download?.url">This is the link from the recipe<span
+                <p class="small" x-show="updater.offered && updater.url === updater.offered?.url">Version <strong x-text="updater.offered?.version"></strong>
+                  was found <span x-text="updater.offered?.where"></span>: Download fetches it.</p>
+                <p class="muted small" x-show="detail?.download?.url && updater.url === detail?.download?.url">This is the link from the recipe<span
                   x-show="detail?.download?.last">, last downloaded on <span x-text="fmt.date(detail?.download?.last?.at)"></span></span>.
                   If it always leads to the latest version, Download fetches the new one.</p>
                 <p class="muted small">The installer so far: <span class="mono" x-text="detail?.source?.name"></span><span x-show="detail?.source?.exists === false"> (not on this Mac)</span><span
@@ -338,12 +341,18 @@
                 <div class="card form">
                   <h3>Project</h3>
                   <p class="muted small">Carried over unchanged: <span x-text="updateKept"></span>. To change any of it, use Edit afterwards.</p>
+                  <label class="field check update-option" x-show="updateFeedOffer">
+                    <input type="checkbox" x-model="updater.watch_feed">
+                    <span><span x-text="updater.check.feed_watched ? 'Watch the update feed this version names instead' : 'Watch for new versions'"></span><small>This
+                      version names its vendor's update feed at <span class="mono" x-text="linkHost(updateFeedOffer)"></span><span
+                      x-show="updater.check.feed_watched"> (the recipe watches <span class="mono" x-text="linkHost(updater.check.feed_watched)"></span>)</span>.
+                      The project list then says when a newer version is out. Nothing is downloaded or changed without you.</small></span></label>
                   <label class="field check update-option" x-show="!updater.check.uploaded">
                     <input type="checkbox" x-model="updater.copy_source">
                     <span>Copy the installer into the project<small>Otherwise the recipe references <span class="mono" x-text="updater.check.source"></span>.</small></span></label>
                   <p class="small" x-show="updater.check.uploaded">The <span x-text="updater.check.download ? 'download' : 'upload'"></span> is kept in the project's <code>source/</code> folder<span
                     x-show="updater.check.replaces">, where it replaces the file of the same name</span>.<span
-                    x-show="updater.check.download"> The link is kept in the recipe for the next update.</span></p>
+                    x-show="updater.check.keeps_link"> The link is kept in the recipe for the next update.</span></p>
                   <label class="field check update-option" x-show="updateCanRemoveOld">
                     <input type="checkbox" x-model="updater.remove_old">
                     <span>Delete the previous installer from the project<small><span class="mono" x-text="updater.check.old_source.rel"></span>
@@ -377,7 +386,7 @@
             <template x-if="wizard.step === 'source'">
               <div class="card dropzone" :class="{ dropping: wizard.dropActive }"
                    @dragover.prevent="wizard.dropActive = true" @dragleave.self="wizard.dropActive = false" @drop.prevent.stop="wizardDrop($event)">
-                <p class="drop-title">Drop a .dmg or .pkg here</p>
+                <p class="drop-title">Drop a .dmg, .pkg or .zip here</p>
                 <div class="row center">
                   <button class="primary" @click="wizardChoose()">Choose from this Mac…</button>
                   <button @click="wizardPickUpload()">Upload…</button>
@@ -417,7 +426,7 @@
                     <div class="big-icon"><img x-show="wizard.info.icon_url" :src="wizard.info.icon_url" alt=""></div>
                     <div>
                       <div class="mono" x-text="wizard.info.inner"></div>
-                      <div class="muted small" x-text="{dmg: 'Disk image', pkg: 'Installer package', mpkg: 'Installer package', app: 'Application'}[wizard.info.source_type] + (wizard.info.source_type === 'dmg' ? ' containing ' + (wizard.info.kind === 'app' ? 'an app' : 'a pkg') : '')"></div>
+                      <div class="muted small" x-text="sourceTypeText(wizard.info.source_type, wizard.info.kind)"></div>
                     </div>
                   </div>
                   <dl>
@@ -430,6 +439,8 @@
                     <dt>Signed by</dt><dd x-text="signerText(wizard.info.signer)"></dd>
                     <dt x-show="wizard.info.download">Downloaded from</dt>
                     <dd x-show="wizard.info.download" class="mono small wrap" x-text="wizard.info.download?.final_url || ''"></dd>
+                    <dt x-show="wizard.info.feed">Update feed</dt>
+                    <dd x-show="wizard.info.feed" class="mono small wrap" x-text="wizard.info.feed || ''"></dd>
                     <dt>Will be built as</dt>
                     <dd x-text="wizard.info.kind === 'app' ? 'pkg with the app in /Applications' : 'vendor pkg, passed through unchanged until you add files or scripts'"></dd>
                   </dl>
@@ -458,6 +469,10 @@
                   <label class="field check" x-show="!wizard.info.uploaded">
                     <input type="checkbox" x-model="wizard.form.copy_source">
                     <span>Copy the installer into the project<small>Otherwise the recipe references <span class="mono" x-text="wizard.info.source"></span>.</small></span></label>
+                  <label class="field check" x-show="wizard.info.feed">
+                    <input type="checkbox" x-model="wizard.form.watch_feed">
+                    <span>Watch for new versions<small>The app names its vendor's update feed at <span class="mono" x-text="linkHost(wizard.info.feed)"></span>.
+                      The project list then says when a newer version is out. Nothing is downloaded or changed without you.</small></span></label>
                   <div class="row">
                     <button @click="wizard.step = 'source'; wizard.form = null">Back</button>
                     <button class="primary push" :disabled="!wizardValid || wizard.creating === true" @click="wizardCreate()">Create project</button>
@@ -530,6 +545,25 @@
               </div>
             </template>
 
+            <template x-if="!editing && trackAvailable">
+              <div class="note update-note">
+                <div class="update-note-text">
+                  <strong>Version <span x-text="trackAvailable.found.version"></span> is available.</strong>
+                  <span x-text="trackHave"></span>
+                  Found <span x-text="trackAvailable.source.where"></span><span
+                    x-show="trackAvailable.found.published">, published <span x-text="fmt.date(trackAvailable.found.published)"></span></span>.
+                  <a x-show="trackAvailable.found.notes_url" :href="trackAvailable.found.notes_url" target="_blank" rel="noopener noreferrer"
+                     x-text="trackAvailable.source.kind === 'cask' ? 'Catalogue entry' : 'Release notes'"></a>
+                  <ul x-show="trackAvailable.notes.length > 0">
+                    <template x-for="(n, i) in trackAvailable.notes" :key="i"><li x-text="n"></li></template>
+                  </ul>
+                </div>
+                <button class="primary" x-show="trackAvailable.get_url" :disabled="busy" @click="startUpdate(trackAvailable.get_url)"
+                        title="Download it, compare it with the version in Intune, then publish it"
+                        x-text="'Get ' + trackAvailable.found.version + '…'"></button>
+              </div>
+            </template>
+
             <!-- ======================= edit mode ======================= -->
             <template x-if="editing && draft">
               <div class="editor">
@@ -560,7 +594,12 @@
                       <button type="button" @click="chooseSource()">Choose…</button>
                       <button type="button" @click="uploadSource()" title="Copy the installer into the project's source/ folder">Upload…</button>
                     </div>
-                    <small>.dmg, .pkg or .app. A path relative to the project folder, or an absolute path on this Mac.</small></label>
+                    <small>.dmg, .pkg, .app, or a .zip that holds one. A path relative to the project folder, or an absolute path on this Mac.</small></label>
+                  <label class="field"><span>Update feed</span>
+                    <input type="url" class="mono" x-model="draft.updates_sparkle" placeholder="https://example.com/appcast.xml">
+                    <small>The app's own update feed (Sparkle), where new versions are looked for while this page is open. Nothing is
+                      downloaded or changed without you. Empty: <span x-text="recipe.updates?.cask ? 'watched through the Homebrew cask catalogue (' + recipe.updates.cask + '); a feed entered here replaces that' : 'not watched'"></span>.
+                      <span x-show="feedSuggestion">The installer names <button type="button" class="link mono" @click.prevent="draft.updates_sparkle = feedSuggestion" x-text="feedSuggestion"></button>.</span></small></label>
                   <label class="field"><span>Package identifier</span>
                     <input type="text" class="mono" x-model="draft.identifier" placeholder="com.example.pkg.app">
                     <small>Identifier of the generated pkg (receipt). Keep it stable between versions.</small></label>
@@ -821,7 +860,7 @@
                       <button class="small" x-show="!detail.source.exists" @click="detail.app_id ? startUpdate() : startEdit()"
                               x-text="detail.state?.imported && !detail.state?.fingerprint ? 'Choose the installer…' : 'Choose it again…'"></button></dd>
                     <dt>Type</dt>
-                    <dd x-text="{dmg: 'Disk image (.dmg)', pkg: 'Installer package (.pkg)', app: 'Application (.app)'}[detail.source.kind] || '—'"></dd>
+                    <dd x-text="{dmg: 'Disk image (.dmg)', pkg: 'Installer package (.pkg)', app: 'Application (.app)', zip: 'Zip archive (.zip)'}[detail.source.kind] || '—'"></dd>
                     <dt x-show="detail.source.size">Size</dt>
                     <dd x-show="detail.source.size" x-text="fmt.bytes(detail.source.size)"></dd>
                     <dt>Path</dt>
@@ -831,6 +870,39 @@
                     <dt x-show="detail.download?.url">Download link</dt>
                     <dd x-show="detail.download?.url"><span class="mono small wrap" x-text="detail.download?.url"></span>
                       <span class="muted small" x-show="detail.download?.last" x-text="'last downloaded ' + fmt.date(detail.download?.last?.at)"></span></dd>
+                    <dt>New versions</dt>
+                    <dd>
+                      <template x-if="detail.updates">
+                        <span>
+                          <span class="mono small" x-text="detail.updates.source.name"></span>
+                          <span class="muted small" x-text="'(' + detail.updates.source.label + ')'"></span>:
+                          <span :class="trackClass" x-text="trackLine"></span>
+                          <span class="muted small" x-show="detail.updates.checked" x-text="'· asked ' + fmt.ago(detail.updates.checked)"></span>
+                          <span class="track-actions">
+                            <button class="small" :disabled="updateChecking === true" @click="checkNow()">Check now</button>
+                            <button class="small" :disabled="updateChecking === true || busy" @click="watchFeed(null)"
+                                    title="Take the update source out of the recipe">Stop watching</button>
+                          </span>
+                          <span class="warn-text small" x-show="trackStale" x-text="trackStale"></span>
+                        </span>
+                      </template>
+                      <template x-if="!detail.updates">
+                        <span>
+                          <span class="muted">Not watched.</span>
+                          <span x-show="feedHint === 'found'">The app names its vendor's update feed at
+                            <span class="mono small" x-text="linkHost(detail.installer?.feed)"></span>.
+                            <button class="small" :disabled="updateChecking === true || busy" @click="watchFeed(detail.installer?.feed)">Watch it</button></span>
+                          <span x-show="feedHint === 'ask'">
+                            <button class="small" :disabled="busy" @click="inspectInstaller()"
+                                    title="Opens the installer and reads whether its app names an update feed">Look for the app's update feed</button></span>
+                          <span class="muted small" x-show="feedHint === 'none'">The app names no update feed of its own.</span>
+                          <span class="muted small" x-show="feedHint === 'pkg'">An installer package doesn't show whether its app has an update feed.</span>
+                          <button class="small" x-show="feedHint !== ''" :disabled="updateChecking === true || busy" @click="openCaskSearch()"
+                                  title="Look the app up in the Homebrew cask catalogue, a community-kept list of apps and their current versions"
+                                  x-text="feedHint === 'found' ? 'Or search the catalogue…' : 'Search the catalogue…'"></button>
+                        </span>
+                      </template>
+                    </dd>
                     <dt>Identifier</dt>
                     <dd class="mono" x-text="recipe.identifier"></dd>
                   </dl>
@@ -976,6 +1048,41 @@
           <p class="muted">Select a project.</p>
         </template>
       </section>
+
+      <!-- the Homebrew cask catalogue: find the app's entry, pick it -->
+      <div class="modal" x-show="caskSearch" x-transition.opacity @keydown.escape.window="caskSearch = null" @click.self="caskSearch = null">
+        <div class="modal-box cask-search">
+          <div class="modal-head"><strong>Find the app in the Homebrew cask catalogue</strong>
+            <button class="small" @click="caskSearch = null">Close</button></div>
+          <div class="cask-body">
+            <p class="muted small">A community-kept list of Mac apps with their current version and the vendor's download link
+              (<span class="mono" x-text="caskSearch?.catalogue?.home || 'github.com/Homebrew/homebrew-cask'"></span>), not run by the vendors.
+              It hosts no installers: a new version is always fetched from the vendor's server, and who signed it is compared as always.
+              Pick the entry that is this app; the project list then says when the catalogue lists a newer version.</p>
+            <input type="search" placeholder="Search by name, e.g. google-chrome" :value="caskSearch?.q || ''"
+                   @input="caskSearchInput($event.target.value)" aria-label="Search the catalogue">
+            <p class="muted small" x-show="caskSearch?.loading === true"><span class="spinner"></span> Searching the catalogue… (the first search of a day fetches it, which takes a few seconds)</p>
+            <p class="err-text" x-show="caskSearch?.error" x-text="caskSearch?.error"></p>
+            <p class="warn-text small" x-show="caskSearch?.catalogue?.stale" x-text="'The catalogue could not be fetched (' + (caskSearch?.catalogue?.stale || '') + '): this is the copy of ' + fmt.date(caskSearch?.catalogue?.at) + '.'"></p>
+            <p class="muted" x-show="caskSearch?.loaded === true && caskSearch?.loading !== true && (caskSearch?.results || []).length === 0"
+               x-text="caskSearch?.q ? 'No entry matches “' + caskSearch.q + '”.' : 'No entry looks like this app. Try its name.'"></p>
+            <ul class="cask-results">
+              <template x-for="c in (caskSearch?.results || [])" :key="c.token">
+                <li>
+                  <div class="cask-main">
+                    <div><strong x-text="c.names[0] || c.token"></strong> <span class="mono small muted" x-text="c.token"></span>
+                      <span class="pill" x-show="c.version" x-text="c.version"></span>
+                      <span class="pill warn" x-show="c.gone === true">deprecated</span></div>
+                    <div class="small" x-text="c.desc"></div>
+                    <div class="small muted"><span x-text="linkHost(c.homepage)"></span><span x-show="c.why.length > 0" x-text="' · ' + c.why.join(', ')"></span></div>
+                  </div>
+                  <button class="primary small" :disabled="caskSearch?.picking !== null" @click="pickCask(c.token)">Watch this</button>
+                </li>
+              </template>
+            </ul>
+          </div>
+        </div>
+      </div>
 
       <!-- script viewer -->
       <div class="modal" x-show="script" x-transition.opacity @keydown.escape.window="script = null" @click.self="script = null">

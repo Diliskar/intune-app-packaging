@@ -24,13 +24,13 @@ router = APIRouter(prefix="/api")
 # Bump when the API changes in a way the frontend depends on. The page compares it with
 # its own EXPECTED_API_VERSION: static files are re-read on every request, Python code
 # only on restart, so after an update the page can be newer than the running server.
-API_VERSION = 11
+API_VERSION = 12
 
 PLATFORMS = [
     {"id": "macos", "label": "macOS", "enabled": True},
     {"id": "windows", "label": "Windows", "enabled": False, "note": "coming later"},
 ]
-INSTALLER_SUFFIXES = (".dmg", ".pkg", ".mpkg", ".app")
+INSTALLER_SUFFIXES = (".dmg", ".pkg", ".mpkg", ".app", ".zip")
 SSE_POLL = 0.2
 SSE_KEEPALIVE = 15.0
 

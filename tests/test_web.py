@@ -836,7 +836,8 @@ class MacosApiTest(WebBase):
         self.assertEqual(up("icon", "logo.gif").status_code, 400)
         self.assertEqual(up("icon", "logo.png", b"\x89PNG").json()["rel"], "files/logo.png")
         self.assertEqual(up("source", "App.dmg").json()["rel"], "source/App.dmg")
-        self.assertEqual(up("source", "App.zip").status_code, 400)
+        self.assertEqual(up("source", "App.zip").json()["rel"], "source/App.zip")
+        self.assertEqual(up("source", "App.exe").status_code, 400)
         s = up("script", "post.sh", b"#!/bin/sh\n").json()
         self.assertEqual((self.projects / "demo" / s["rel"]).stat().st_mode & 0o777, 0o755)
         self.assertEqual(up("file", ".hidden").status_code, 400)
@@ -890,7 +891,8 @@ class MacosApiTest(WebBase):
         # the wizard already looked inside the installer: the payload tree can show the app at once
         self.assertNotIn("contents", info)
         self.assertEqual(d["installer"], {"known": True, "kind": "app", "inner": "Super App.app", "items": [
-            {"path": "/Applications/Super App.app", "bundle_id": "com.acme.superapp", "version": "4.5"}], "signer": None})
+            {"path": "/Applications/Super App.app", "bundle_id": "com.acme.superapp", "version": "4.5"}], "signer": None,
+            "feed": None, "feed_looked": True})
 
         # a new download at the same path: unknown again, until it is inspected
         st = app.stat()
@@ -923,7 +925,7 @@ class MacosApiTest(WebBase):
         self.assertEqual(r.status_code, 200, r.text)
         up = r.json()
         self.assertEqual(self.client.post("/api/macos/incoming", headers=H,
-                                          files={"file": ("x.zip", b"z")}).status_code, 400)
+                                          files={"file": ("x.exe", b"z")}).status_code, 400)
         body = {"folder": "vendor", "name": "Vendor App", "identifier": "com.example.pkg.vendor",
                 "incoming_id": up["id"]}
         d = self.client.post("/api/macos/projects", headers=H, json=body).json()

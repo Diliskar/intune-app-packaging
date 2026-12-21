@@ -8,7 +8,9 @@
   macpackager apps                           list macOS PKG apps in Intune
   macpackager import <app> <project-dir>     make a project from an app that is in Intune
   macpackager update <project> [installer]   give a project a new installer version: a file, a download link,
-                                             or nothing (the recipe's own download link)
+                                             or nothing (the version its update feed offers, else the
+                                             recipe's own download link)
+  macpackager check [project ...]            look for new versions (the recipe's updates: source); changes nothing
   macpackager groups <search>                find Entra ID groups for assignments
   macpackager config show|signing|prefix|intune|projects-dir   global settings
   macpackager ui [--port 8765]               local web UI
@@ -65,10 +67,14 @@ def cmd_init(args) -> None:
     prefix = args.prefix or load_config().identifier_prefix or DEFAULT_PREFIX
     if not _is_link(args.source):
         source = Path(args.source).expanduser().resolve()
-        s = inspect_installer(source, prefix)["suggested"]
+        info = inspect_installer(source, prefix)
+        s, feed = info["suggested"], info["contents"].get("feed")
         project = create_project(project_dir, name=s["name"], source=str(source), identifier=s["identifier"],
-                                 version=s["version"], publisher=s["publisher"])
+                                 version=s["version"], publisher=s["publisher"], feed_url=feed)
+        from .state import save_contents
+        save_contents(project, info["contents"])      # the version a later check compares with
         print(f"created {project.recipe}")
+        _print_feed(feed)
         return
     # A link: the installer is downloaded into the project's source/ folder, the link goes into the recipe.
     import shutil
@@ -80,7 +86,8 @@ def cmd_init(args) -> None:
         info = inspect_installer(got.path, prefix)
         s = info["suggested"]
         project = create_project(project_dir, name=s["name"], source=f"source/{got.name}", identifier=s["identifier"],
-                                 version=s["version"], publisher=s["publisher"], download_url=got.url)
+                                 version=s["version"], publisher=s["publisher"], download_url=got.url,
+                                 feed_url=info["contents"].get("feed"))
     except BaseException:
         if existed:
             got.path.unlink(missing_ok=True)
@@ -92,6 +99,13 @@ def cmd_init(args) -> None:
     print(f"created {project.recipe}")
     print(f"installer:  {project.source}")
     print(f"signed by:  {_signed_by(info['contents'].get('signer'))}")
+    _print_feed(info["contents"].get("feed"))
+
+
+def _print_feed(feed) -> None:
+    if feed:
+        from .download import host_of
+        print(f"updates:    the app names an update feed at {host_of(feed)}; it is in the recipe (macpackager check)")
 
 
 def _print_build(result: BuildResult) -> None:
@@ -257,10 +271,16 @@ def cmd_update(args) -> None:
     project = load_project(Path(args.project))
     url = args.installer if args.installer and _is_link(args.installer) else None
     if not args.installer:
-        url = project.download_url
+        offered = _offered_update(project, args.force)
+        if offered is False:
+            return
+        url = offered or project.download_url
+        if not url and project.updates:
+            raise PackagingError("the update source gave no version to take (above), and the recipe has no download "
+                                 "link (download: url:): name the new installer, a file or a link")
         if not url:
-            raise PackagingError("the recipe has no download link (download: url:): name the new installer, "
-                                 "a file or a link")
+            raise PackagingError("the recipe names no update source (updates:) and no download link "
+                                 "(download: url:): name the new installer, a file or a link")
     got = folder = None
     if url:
         got, folder = _download_update(project, url, args.force)
@@ -276,6 +296,68 @@ def cmd_update(args) -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def _offered_update(project, force: bool):
+    """The link of the newer version the project's update source offers; None if there is no source
+    or it gave no usable answer (the recipe's download link is then tried); False if it was asked
+    and there is nothing newer."""
+    if not project.updates:
+        return None
+    from . import tracker
+    tracker.check(project)
+    st = tracker.status(project)
+    print(f"{'updates:':<12}{tracker.summary(st)}")
+    for note in st["notes"]:
+        print(f"note:       {note}")
+    if st["state"] == "available" or (force and st["state"] in ("current", "staged", "unknown")):
+        return st["get_url"] or None
+    if st["state"] in ("current", "staged"):
+        print("nothing to do. --force takes the version the source offers anyway.")
+        return False
+    return None
+
+
+def cmd_check(args) -> None:
+    from . import tracker
+    if args.project:
+        dirs = [Path(p).expanduser() for p in args.project]
+    else:
+        root, _ = resolve_projects_dir(load_config(), Path(args.projects_dir) if args.projects_dir else None)
+        dirs = sorted((d for d in root.iterdir() if (d / "recipe.yaml").is_file() and not d.name.startswith(".")),
+                      key=lambda d: d.name.lower()) if root.is_dir() else []
+        if not dirs:
+            print(f"no projects in {root}")
+            return
+    width = max(len(d.name) for d in dirs)
+    available = 0
+    for d in dirs:
+        label = f"{d.name:<{width}}  "
+        try:
+            project = load_project(d)
+        except PackagingError as exc:
+            print(f"{label}invalid recipe: {str(exc).splitlines()[0]}")
+            continue
+        if not project.updates:
+            if args.project:
+                print(f"{label}{tracker.summary(None)}")
+            continue
+        tracker.check(project)
+        st = tracker.status(project)
+        print(f"{label}{tracker.summary(st)}")
+        pad = " " * len(label)
+        if st["state"] == "available":
+            available += 1
+            found = st["found"]
+            if st["get_url"]:
+                print(f"{pad}{st['get_url']}")
+                print(f"{pad}next: macpackager update {d}")
+            if found.get("notes_url"):
+                print(f"{pad}release notes: {found['notes_url']}")
+        for note in st["notes"]:
+            print(f"{pad}note: {note}")
+    if not args.project:
+        print(f"{available} update{'' if available == 1 else 's'} available. Nothing was changed.")
+
+
 def _apply_update(args, project, installer: Path, got) -> None:
     from .scaffold import inspect_installer
     from .update import apply_update, check_update
@@ -283,20 +365,23 @@ def _apply_update(args, project, installer: Path, got) -> None:
     record = got.record() if got else None
     check = check_update(project, contents, installer.name, download=record)
     place = {"intune": "in Intune", "installer": "in the project"}.get(check.current_from, "so far")
-    print(f"{place + ':':<12}{check.current_version or 'unknown'}"
+    print(f"{place + ': ':<12}{check.current_version or 'unknown'}"
           f"{' (' + check.current_bundle_id + ')' if check.current_bundle_id else ''}")
     print(f"{'new:':<12}{check.new_version or 'unknown'}"
           f"{' (' + check.new_bundle_id + ')' if check.new_bundle_id else ''}, {check.relation}")
     print(f"{'signed by:':<12}{_signed_by(check.new_signer)}")
     for warning in check.warnings:
         print(f"warning:    {warning}")
+    watch = bool(check.feed) and not project.updates       # a feed found now, and nothing is watched yet
     if got and record["sha256"] == _last_sha(project) and not args.force:
         print("nothing to do: the project already has this file. --force takes it anyway.")
         return
     # A download is moved into source/ (it was fetched for this project); a file is referenced or copied.
     project = apply_update(project, installer, copy=args.copy and not got, move=bool(got), contents=contents,
-                           remove_old=args.remove_old, download=record)
+                           remove_old=args.remove_old, download=record, watch_feed=watch)
     print(f"installer:  {project.source}")
+    if watch:
+        _print_feed(check.feed)
     print(f"next:       macpackager publish {args.project}   (--dry-run shows what would change in Intune)")
 
 
@@ -412,7 +497,7 @@ def main(argv=None) -> int:
     s.set_defaults(func=cmd_inspect)
 
     s = sub.add_parser("init", help="create a project folder from an installer")
-    s.add_argument("source", help="a .dmg, .pkg or .app, or an https link to a .dmg or .pkg")
+    s.add_argument("source", help="a .dmg, .pkg, .app or .zip, or an https link to a .dmg, .pkg or .zip")
     s.add_argument("project_dir")
     s.add_argument("--prefix", help="package identifier prefix (default: `config prefix`, else com.example.pkg)")
     s.set_defaults(func=cmd_init)
@@ -456,13 +541,20 @@ def main(argv=None) -> int:
     s = sub.add_parser("update", help="give a project a new installer (the next publish uploads it to the same app)")
     s.add_argument("project", help="project dir or recipe.yaml")
     s.add_argument("installer", nargs="?",
-                   help="the new .dmg, .pkg or .app, or an https link to one; left out: the recipe's download link")
+                   help="the new .dmg, .pkg or .app, or an https link to one; left out: the version the "
+                        "recipe's update source offers, else the recipe's download link")
     s.add_argument("--copy", action="store_true", help="copy the installer into the project's source/ folder")
     s.add_argument("--force", action="store_true",
-                   help="download and take the file even if the link still serves the one of the last download")
+                   help="download and take the file even if the link still serves the one of the last download, "
+                        "or the update source offers nothing newer")
     s.add_argument("--remove-old", action="store_true",
                    help="delete the previous installer, if it is inside the project folder")
     s.set_defaults(func=cmd_update)
+
+    s = sub.add_parser("check", help="look for new versions of the projects' apps (changes nothing)")
+    s.add_argument("project", nargs="*", help="project dirs; left out: every project in the projects folder")
+    s.add_argument("--projects-dir", help="the projects folder to go through (default: as for `ui`)")
+    s.set_defaults(func=cmd_check)
 
     s = sub.add_parser("groups", help="search Entra ID groups by display name")
     s.add_argument("query")

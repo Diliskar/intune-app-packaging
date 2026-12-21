@@ -1,7 +1,7 @@
-"""Inspect installer sources: .dmg, .app, .pkg.
+"""Inspect installer sources: .dmg, .app, .pkg, and a .zip that holds one of them.
 
 A source is opened as a context manager because a DMG has to stay mounted
-while the builder copies the app out of it.
+while the builder copies the app out of it (and an unpacked archive has to stay there).
 """
 from __future__ import annotations
 
@@ -44,6 +44,8 @@ class SourceInfo:
     expanded_components: List[Path] = field(default_factory=list)
     # Who signed the app or pkg: {"team_id", "name"}; None when unsigned or unknown (read_signer).
     signer: Optional[dict] = None
+    # The app's own update feed (Sparkle: SUFeedURL in its Info.plist); None when it names none.
+    feed_url: Optional[str] = None
 
     @property
     def primary_bundle(self) -> Optional[BundleInfo]:
@@ -69,7 +71,7 @@ def describe_contents(src: SourceInfo) -> dict:
     outer = [b for b in src.bundles
              if not any(b.install_path.rstrip("/").startswith(p + "/") for p in paths)]
     return {"kind": src.kind, "inner": src.path.name, "pkg_identifier": src.pkg_identifier,
-            "pkg_version": src.pkg_version, "signer": src.signer,
+            "pkg_version": src.pkg_version, "signer": src.signer, "feed": src.feed_url,
             "items": [{"path": b.install_path.rstrip("/"), "bundle_id": b.bundle_id, "version": b.version}
                       for b in outer]}
 
@@ -136,6 +138,24 @@ def read_app(app: Path, install_dir: str = "/Applications") -> BundleInfo:
         raise PackagingError(f"{app} has no CFBundleIdentifier")
     version = str(info.get("CFBundleShortVersionString") or info.get("CFBundleVersion") or "0")
     return BundleInfo(bundle_id, version, f"{install_dir.rstrip('/')}/{app.name}")
+
+
+def read_feed_url(app: Path) -> Optional[str]:
+    """The address of the app's update feed, if it names one: `SUFeedURL` in its Info.plist, where
+    apps that update themselves with Sparkle keep it. None when there is none (or the app sets it
+    while running, which can't be read from here). The address is the vendor's word, not checked."""
+    try:
+        with (app / "Contents" / "Info.plist").open("rb") as fh:
+            value = plistlib.load(fh).get("SUFeedURL")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None
+    if not isinstance(value, str) or len(value) > 2000:
+        return None
+    from .download import check_url
+    try:
+        return check_url(value)             # https only, as for a download
+    except PackagingError:
+        return None
 
 
 def extract_app_icon(app: Path, out_png: Path, size: int = 256) -> Optional[Path]:
@@ -252,13 +272,73 @@ def _find_installer_in_volume(volume: Path) -> Path:
     )
 
 
+# --------------------------------------------------------------------- .zip
+
+ZIP_MAX_BYTES = 20 * 1024 ** 3          # unpacked; far above any installer, far below a full disk
+ZIP_MAX_ENTRIES = 500_000
+
+
+def _check_zip(archive: Path) -> None:
+    """Refuse what is no zip archive, one that asks for a password, one whose entries would land
+    outside the folder it is unpacked into, and one that claims an absurd size."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            entries = zf.infolist()
+    except (zipfile.BadZipFile, OSError, ValueError):
+        raise PackagingError(f"{archive.name} is not a zip archive (or it is damaged)") from None
+    for entry in entries:
+        parts = entry.filename.replace("\\", "/").split("/")
+        if entry.filename.startswith(("/", "\\")) or ".." in parts:
+            raise PackagingError(f"{archive.name} is not unpacked: it holds a path that leads outside the archive "
+                                 f"({entry.filename[:80]!r})")
+        if entry.flag_bits & 0x1:
+            raise PackagingError(f"{archive.name} is protected with a password: unpack it yourself and choose "
+                                 "the app or pkg that is inside")
+    if len(entries) > ZIP_MAX_ENTRIES or sum(e.file_size for e in entries) > ZIP_MAX_BYTES:
+        raise PackagingError(f"{archive.name} is not unpacked: it would take more than "
+                             f"{ZIP_MAX_BYTES // 1024 ** 3} GB or {ZIP_MAX_ENTRIES} files")
+
+
+def unpack_zip(archive: Path, dest: Path) -> Path:
+    """Unpack a .zip into `dest` (made new). ditto, not Python's zipfile: an app needs its symlinks,
+    its executable bits and its extended attributes back, or its code signature is broken."""
+    _check_zip(archive)
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    run(["/usr/bin/ditto", "-x", "-k", str(archive), str(dest)])
+    return dest
+
+
+def _find_installer_in_folder(folder: Path, archive_name: str, depth: int = 0) -> Path:
+    """The one .app, .pkg or .dmg an unpacked archive holds: at its top level, or inside the single
+    folder that some archives wrap everything in."""
+    entries = [p for p in folder.iterdir() if p.name != "__MACOSX" and not p.name.startswith(".")]
+    candidates = [p for p in entries if p.suffix.lower() in (".app", ".pkg", ".mpkg", ".dmg") and not p.is_symlink()]
+    if not candidates:
+        if depth < 2 and len(entries) == 1 and entries[0].is_dir() and not entries[0].is_symlink():
+            return _find_installer_in_folder(entries[0], archive_name, depth + 1)
+        raise PackagingError(f"no .app, .pkg or .dmg found in {archive_name}")
+    pkgs = [p for p in candidates if p.suffix.lower() in (".pkg", ".mpkg")]
+    apps = [p for p in candidates if p.suffix.lower() == ".app"]
+    if len(pkgs) == 1:                    # as for a disk image: a pkg that comes along is what installs
+        return pkgs[0]
+    if len(apps) == 1 and not pkgs:
+        return apps[0]
+    if len(candidates) == 1:              # a zipped disk image
+        return candidates[0]
+    raise PackagingError(f"ambiguous contents of {archive_name}, found: {', '.join(sorted(p.name for p in candidates))}")
+
+
 # --------------------------------------------------------------------- entry
 
 @contextlib.contextmanager
 def open_source(source: Path, workdir: Path, app_install_dir: str = "/Applications") -> Iterator[SourceInfo]:
-    """Open a .dmg/.app/.pkg and yield its SourceInfo.
+    """Open a .dmg/.app/.pkg, or a .zip that holds one, and yield its SourceInfo.
 
-    For DMGs the image stays mounted until the context exits.
+    For DMGs the image stays mounted until the context exits; a .zip is unpacked into `workdir`,
+    which the caller keeps until then.
     """
     source = source.expanduser().resolve()
     if not source.exists():
@@ -273,8 +353,15 @@ def open_source(source: Path, workdir: Path, app_install_dir: str = "/Applicatio
                 yield info
     elif suffix == ".app":
         yield SourceInfo(kind="app", path=source, bundles=[read_app(source, app_install_dir)],
-                         signer=read_signer(source))
+                         signer=read_signer(source), feed_url=read_feed_url(source))
     elif suffix in (".pkg", ".mpkg"):
         yield inspect_pkg(source, workdir)
+    elif suffix == ".zip":
+        if workdir.resolve() in source.parents:
+            raise PackagingError(f"{source.name}: an archive inside an archive is not unpacked")
+        inner = _find_installer_in_folder(unpack_zip(source, workdir / "unzipped"), source.name)
+        log.info("found %s in %s", inner.name, source.name)
+        with open_source(inner, workdir, app_install_dir) as info:
+            yield info
     else:
-        raise PackagingError(f"unsupported source type: {source.name} (expected .dmg, .app or .pkg)")
+        raise PackagingError(f"unsupported source type: {source.name} (expected .dmg, .app, .pkg or .zip)")

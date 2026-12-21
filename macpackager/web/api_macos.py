@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from .. import workflow
+from .. import tracker, workflow
 from ..builder import BuildResult, _safe
 from ..intune.content import APPS, portal_url
 from ..project import ICON_TYPES, Project, load_project
@@ -34,7 +34,7 @@ from .app import WebContext
 router = APIRouter(prefix="/api/macos")
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$")
-INSTALLER_KINDS = {".dmg": "dmg", ".pkg": "pkg", ".mpkg": "pkg", ".app": "app"}
+INSTALLER_KINDS = {".dmg": "dmg", ".pkg": "pkg", ".mpkg": "pkg", ".app": "app", ".zip": "zip"}
 
 
 # -- helpers ------------------------------------------------------------------------
@@ -149,8 +149,19 @@ def _installer(project: Project) -> dict:
     contents = load_contents(project)
     if contents is None:
         return {"known": False, "kind": None, "inner": None, "items": []}
+    # feed_looked: contents kept by an earlier version of this tool say nothing about a feed.
     return {"known": True, "kind": contents.get("kind"), "inner": contents.get("inner"),
-            "items": contents.get("items") or [], "signer": contents.get("signer")}
+            "items": contents.get("items") or [], "signer": contents.get("signer"),
+            "feed": contents.get("feed") or None, "feed_looked": "feed" in contents}
+
+
+def _update_badge(project: Project) -> Optional[dict]:
+    """The last update check in short, for the project list: None unless the project is watched."""
+    st = tracker.status(project)
+    if st is None:
+        return None
+    return {"state": st["state"], "version": (st["found"] or {}).get("version"),
+            "current_version": st["current_version"], "checked": st["checked"]}
 
 
 def _download(project: Project) -> Optional[dict]:
@@ -203,6 +214,7 @@ def list_projects(ctx: WebContext = Depends(get_ctx)):
             "updated": state.get("updated"),
             "last_build": dist[0] if dist else None,
             "has_icon": _icon_path(project) is not None,
+            "update": _update_badge(project),
             **project_status(project),
         })
     return items
@@ -239,6 +251,7 @@ def get_project(name: str, ctx: WebContext = Depends(get_ctx)):
         "source": {**_file_info(project.source, d), "kind": INSTALLER_KINDS.get(project.source.suffix.lower())},
         "installer": _installer(project),
         "download": _download(project),
+        "updates": tracker.status(project),          # None: the recipe names no update source
         "files": [{**_file_info(f.src, d), "dest": f.dest, "mode": f"{f.mode:04o}" if f.mode is not None else None}
                   for f in project.files],
         "scripts": {"preinstall": _file_info(project.preinstall, d),
@@ -369,6 +382,92 @@ def inspect_project(name: str, ctx: WebContext = Depends(get_ctx)):
     return ctx.jobs.submit("inspect", f"Inspect {name}", run, project=name).summary()
 
 
+# -- watching for new versions (tracker.py) ---------------------------------------------------
+#
+# POST /updates/check            ask the update source of every project whose answer is due
+# POST /projects/{n}/check       ask this project's source now
+# PUT  /projects/{n}/updates     name the source in the recipe (or none), then ask it
+#
+# A check reads the vendor's feed and the project; it changes neither the recipe nor Intune, and
+# needs no sign-in. Its answer is kept in the project's state file.
+
+@router.post("/updates/check")
+def check_updates(force: bool = False, ctx: WebContext = Depends(get_ctx)):
+    from concurrent.futures import ThreadPoolExecutor
+    todo = []
+    if ctx.projects_dir.is_dir():
+        for d in sorted(ctx.projects_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not (d / "recipe.yaml").is_file() or not NAME.match(d.name):
+                continue
+            try:
+                project = load_project(d)
+            except (PackagingError, OSError):
+                continue
+            if project.updates and (force or tracker.due(project)):
+                todo.append((d.name, project))
+
+    def one(item):
+        name, project = item
+        try:
+            tracker.check(project)
+            return name, (tracker.status(project) or {}).get("state")
+        except (PackagingError, OSError) as exc:
+            log.info("update check of %s failed: %s", name, exc)
+            return name, "error"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        states = dict(pool.map(one, todo))
+    return {"checked": sorted(states), "available": sorted(n for n, s in states.items() if s == "available")}
+
+
+@router.post("/projects/{name}/check")
+def check_project_updates(name: str, ctx: WebContext = Depends(get_ctx)):
+    project = load_project(project_dir(ctx, name))
+    tracker.check(project)
+    return {"updates": tracker.status(project), "update": _update_badge(project)}
+
+
+class UpdatesIn(BaseModel):
+    sparkle: Optional[str] = None        # the feed to watch,
+    cask: Optional[str] = None           # or the entry of the Homebrew cask catalogue; neither = stop watching
+
+
+@router.put("/projects/{name}/updates")
+def set_updates(name: str, body: UpdatesIn, ctx: WebContext = Depends(get_ctx)):
+    from ..download import check_url
+    from ..project import CASK_TOKEN
+    from ..recipe_io import set_update_source
+    d = project_dir(ctx, name)
+    project = load_project(d)
+    feed, token = (body.sparkle or "").strip(), (body.cask or "").strip()
+    if feed and token:
+        raise HTTPException(400, "name one update source, not two")
+    if token and not CASK_TOKEN.match(token):
+        raise HTTPException(400, f"not the name of a catalogue entry: {token!r}")
+    kind, ref = ("cask", token) if token else ("sparkle", check_url(feed)) if feed else (None, None)
+    _busy(ctx, name)
+    project = set_update_source(project.recipe, kind, ref)
+    if project.updates:
+        tracker.check(project)
+    log.info("project %s: %s", d, f"watches {kind} {ref}" if kind else "no update source any more")
+    return get_project(name, ctx)
+
+
+@router.get("/projects/{name}/casks")
+def search_casks(name: str, request: Request, q: str = "", ctx: WebContext = Depends(get_ctx)):
+    """Entries of the Homebrew cask catalogue that look like the project's app (and, with `q`, like
+    what was typed). The catalogue is fetched at most once a day and kept next to the config file."""
+    from .api_common import _config_path
+    project = load_project(project_dir(ctx, name))
+    terms = tracker.search_terms(project)
+    catalogue = tracker.load_catalogue(_config_path(request).parent / "cache")
+    q = q.strip()[:80]
+    results = tracker.search_casks(catalogue["casks"], text=q, **terms)
+    return {"q": q, "terms": terms, "results": results,
+            "catalogue": {"at": catalogue.get("at"), "count": len(catalogue["casks"]), "stale": catalogue.get("stale"),
+                          "home": tracker.CASK_HOME}}
+
+
 # -- Intune -------------------------------------------------------------------------------
 
 @router.get("/projects/{name}/intune")
@@ -492,7 +591,7 @@ UPLOAD_KINDS = {
     "file": ("files", None),
     "script": ("scripts", None),
     "icon": ("files", set(ICON_TYPES)),
-    "source": ("source", {".dmg", ".pkg", ".mpkg"}),
+    "source": ("source", {".dmg", ".pkg", ".mpkg", ".zip"}),
 }
 
 
@@ -640,7 +739,8 @@ DOWNLOAD_FILE = "download.json"      # the record of the download, when the inst
 SOURCE_FILE = "source-path"          # the installer an inspection was for, when it was not uploaded
 INCOMING_ID = re.compile(r"^[0-9a-f]{16}$")
 INCOMING_MAX_AGE = 24 * 3600
-INSTALLER_SUFFIXES = {".dmg", ".pkg", ".mpkg", ".app"}
+INSTALLER_SUFFIXES = {".dmg", ".pkg", ".mpkg", ".app", ".zip"}
+UPLOAD_SUFFIXES = {".dmg", ".pkg", ".mpkg", ".zip"}      # an .app is a folder: it is chosen on this Mac, or zipped
 
 
 def _incoming_root(ctx: WebContext) -> Path:
@@ -681,8 +781,8 @@ def _incoming_installer(d: Path) -> Optional[Path]:
 def upload_incoming(file: UploadFile = File(...), ctx: WebContext = Depends(get_ctx)):
     """Upload an installer for a project that doesn't exist yet."""
     filename = Path(file.filename or "").name
-    if not filename or filename.startswith(".") or Path(filename).suffix.lower() not in {".dmg", ".pkg", ".mpkg"}:
-        raise HTTPException(400, "upload a .dmg or .pkg (for an .app, use Choose… instead)")
+    if not filename or filename.startswith(".") or Path(filename).suffix.lower() not in UPLOAD_SUFFIXES:
+        raise HTTPException(400, "upload a .dmg, .pkg or .zip (for an .app, use Choose… instead, or zip it)")
     d = _new_incoming(ctx)
     target = d / filename
     with target.open("wb") as fh:
@@ -734,7 +834,7 @@ def inspect(body: InspectIn, request: Request, ctx: WebContext = Depends(get_ctx
         if not path_allowed(request, source):
             raise HTTPException(403, "only installers in your home folder or /Volumes can be used")
         if source.suffix.lower() not in INSTALLER_SUFFIXES:
-            raise HTTPException(400, "choose a .dmg, .pkg or .app")
+            raise HTTPException(400, "choose a .dmg, .pkg, .app or .zip")
         if not source.exists():
             raise HTTPException(404, f"not found: {source}")
         d = _new_incoming(ctx)  # holds the extracted icon until the project is created
@@ -761,6 +861,7 @@ def inspect(body: InspectIn, request: Request, ctx: WebContext = Depends(get_ctx
         info["uploaded"] = bool(body.incoming_id or url)       # the file is in .incoming and moves into the project
         info["download"] = record
         info["signer"] = info["contents"].get("signer")
+        info["feed"] = info["contents"].get("feed") or None       # the app's own update feed, if it names one
         info["icon_url"] = f"/api/macos/incoming/{d.name}/icon" if info.pop("icon") else None
         info["prefix"] = prefix
         (d / CONTENTS_FILE).write_text(json.dumps(info.pop("contents")))   # for the project made from it
@@ -794,6 +895,7 @@ class CreateIn(BaseModel):
     source_path: Optional[str] = None    # installer on this Mac ...
     incoming_id: Optional[str] = None    # ... and/or the inspect/upload id (uploaded installer, icon)
     copy_source: bool = False            # copy a path source into the project's source/ folder
+    watch_feed: bool = True              # the update feed the inspection found goes into the recipe
 
 
 @router.post("/projects")
@@ -819,6 +921,14 @@ def create_project(body: CreateIn, request: Request, ctx: WebContext = Depends(g
     else:
         raise HTTPException(400, "an installer is required")
 
+    contents = None
+    if incoming and (incoming / CONTENTS_FILE).is_file():      # the inspection already looked inside
+        try:
+            contents = json.loads((incoming / CONTENTS_FILE).read_text())
+        except (OSError, ValueError):
+            contents = None
+    feed = (contents or {}).get("feed") if body.watch_feed else None
+
     ctx.projects_dir.mkdir(parents=True, exist_ok=True)
     d.mkdir()
     try:
@@ -838,7 +948,7 @@ def create_project(body: CreateIn, request: Request, ctx: WebContext = Depends(g
                                   version=body.version or "1.0", publisher=body.publisher.strip() or "Unknown",
                                   display_name=(body.display_name or "").strip() or None,
                                   description=(body.description or "").strip() or None,
-                                  download_url=download["url"] if download else None)
+                                  download_url=download["url"] if download else None, feed_url=feed or None)
         if download:
             try:
                 save_download(project, download)
@@ -847,10 +957,10 @@ def create_project(body: CreateIn, request: Request, ctx: WebContext = Depends(g
         if incoming and (incoming / "icon.png").is_file():  # where the builder puts the extracted icon
             (d / "dist").mkdir(exist_ok=True)
             shutil.copy2(incoming / "icon.png", d / "dist" / f"{_safe(project.name)}.png")
-        if incoming and (incoming / CONTENTS_FILE).is_file():  # the inspection already looked inside
+        if contents:
             try:
-                save_contents(project, json.loads((incoming / CONTENTS_FILE).read_text()))
-            except (OSError, ValueError):
+                save_contents(project, contents)
+            except OSError:
                 pass
     except BaseException:
         if move and (d / "source" / src_path.name).exists():  # give the upload back before cleaning up
@@ -873,6 +983,7 @@ class UpdateIn(BaseModel):
     incoming_id: str                     # from POST /inspect
     copy_source: bool = False            # an installer chosen on this Mac: copy it into the project
     remove_old: bool = False             # delete the previous installer, if it is inside the project
+    watch_feed: bool = False             # the update feed the new installer names goes into the recipe
 
 
 def _rel_inside(path: Path, d: Path) -> Optional[str]:
@@ -909,8 +1020,11 @@ def update_project(name: str, body: UpdateIn, request: Request, dry_run: bool = 
         if same_file:
             check.warnings.insert(0, "this is the installer the project already uses")
         replaces = uploaded is not None and (d / "source" / installer.name).exists()
+        from ..update import found_by_check
         return {**check.to_dict(), "uploaded": uploaded is not None, "source": str(installer),
                 "download": download,
+                # the link of one version, found by an update check, is not kept as the recipe's link
+                "keeps_link": bool(download) and not found_by_check(project, download),
                 "icon_url": f"/api/macos/incoming/{incoming.name}/icon" if (incoming / "icon.png").is_file() else None,
                 # as the project keeps its installer so far: inside the folder, or by reference
                 "copy_default": _rel_inside(old, d) is not None,
@@ -921,7 +1035,7 @@ def update_project(name: str, body: UpdateIn, request: Request, dry_run: bool = 
     if same_file:
         raise PackagingError("this is the installer the project already uses")
     apply_update(project, installer, copy=body.copy_source and uploaded is None, move=uploaded is not None,
-                 contents=contents, remove_old=body.remove_old, download=download)
+                 contents=contents, remove_old=body.remove_old, download=download, watch_feed=body.watch_feed)
     project = load_project(d)
     if (incoming / "icon.png").is_file():            # where the builder puts the extracted icon
         (d / "dist").mkdir(exist_ok=True)
