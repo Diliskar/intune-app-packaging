@@ -24,7 +24,7 @@ RECIPE_TEMPLATE = """\
 # macpackager project - edit and run: macpackager build {dir}
 name: {name}
 source: {source}
-identifier: {identifier}     # package id of the generated pkg
+{download}identifier: {identifier}     # package id of the generated pkg
 # version: {version}          # defaults to the app version found in the source
 # app_install_dir: /Applications
 
@@ -131,8 +131,13 @@ def suggested_prefix(identifiers: Iterable[str]) -> Optional[str]:
 
 def render_template(project_dir: Path, *, name: str, source: str, identifier: str, version: str = "1.0",
                     publisher: str = "Unknown", display_name: Optional[str] = None,
-                    description: Optional[str] = None) -> str:
+                    description: Optional[str] = None, download_url: Optional[str] = None) -> str:
+    # The link the installer was downloaded from; without one the key is left out (no commented
+    # example: a link can't be guessed, and Update… writes the key when one is used).
+    download = (f"download:                  # where the installer comes from; Update… can fetch the next version there\n"
+                f"  url: {yaml_scalar(download_url)}\n") if download_url else ""
     return RECIPE_TEMPLATE.format(
+        download=download,
         dir=project_dir, name=yaml_scalar(name), source=yaml_scalar(source), identifier=yaml_scalar(identifier),
         version=version, publisher=yaml_scalar(publisher or "Unknown"),
         display_name=yaml_scalar(display_name or name), description=yaml_scalar(description or name))
@@ -140,7 +145,7 @@ def render_template(project_dir: Path, *, name: str, source: str, identifier: st
 
 def create_project(project_dir: Path, *, name: str, source: str, identifier: str, version: str = "1.0",
                    publisher: str = "Unknown", display_name: Optional[str] = None,
-                   description: Optional[str] = None) -> Project:
+                   description: Optional[str] = None, download_url: Optional[str] = None) -> Project:
     """Create project_dir with files/, scripts/ and a commented recipe.yaml (validated)."""
     from .recipe_io import write_text_validated
 
@@ -155,5 +160,6 @@ def create_project(project_dir: Path, *, name: str, source: str, identifier: str
     (project_dir / "files").mkdir(parents=True, exist_ok=True)
     (project_dir / "scripts").mkdir(exist_ok=True)
     text = render_template(project_dir, name=name, source=source, identifier=identifier, version=version,
-                           publisher=publisher, display_name=display_name, description=description)
+                           publisher=publisher, display_name=display_name, description=description,
+                           download_url=download_url)
     return write_text_validated(recipe, text)

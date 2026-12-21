@@ -315,6 +315,8 @@ input.invalid { border-color: var(--err); }
 .dropzone.dropping { border-color: var(--accent); background: var(--accent-soft); }
 .drop-title { font-size: 16px; font-weight: 600; margin: 0; }
 .dropzone .task { width: min(420px, 100%); text-align: left; }
+.dropzone .link-row { width: min(560px, 100%); flex-wrap: nowrap; }
+.dropzone .link-row input { flex: 1; min-width: 0; }
 .row.center { justify-content: center; }
 .center-card { text-align: center; padding: 32px 16px; }
 .spinner.big { width: 28px; height: 28px; border-width: 3px; display: inline-block; }

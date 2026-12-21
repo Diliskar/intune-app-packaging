@@ -31,7 +31,9 @@ from .util import PackagingError
 
 # Canonical key order, used to place keys that don't exist in the file yet.
 KEY_ORDER = {
-    (): ["name", "source", "identifier", "version", "app_install_dir", "files", "scripts", "signing", "intune"],
+    (): ["name", "source", "download", "identifier", "version", "app_install_dir", "files", "scripts", "signing",
+         "intune"],
+    ("download",): ["url"],
     ("intune",): ["displayName", "publisher", "description", "minimumOS", "ignoreVersionDetection", "appId",
                   "icon", "preInstallScript", "postInstallScript", "developer", "owner", "notes",
                   "informationUrl", "privacyUrl", "assignments"],

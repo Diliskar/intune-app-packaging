@@ -178,6 +178,26 @@ def load_contents(project: Project) -> Optional[dict]:
     return {k: v for k, v in info.items() if k != "sig"}
 
 
+# -- the installer's download (download.py) ------------------------------------------------
+# What the link served when the installer was fetched: its checksum, and the server's ETag and
+# date, by which a later look at the link can tell whether it serves something new.
+
+def save_download(project: Project, record: Optional[dict]) -> None:
+    """Keep download.Download.record() of the project's installer. `updated` is left alone."""
+    state = load_state(project)
+    if record:
+        state["download"] = dict(record)
+    else:
+        state.pop("download", None)
+    (project.base_dir / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n")
+
+
+def load_download(project: Project) -> Optional[dict]:
+    """The record of the last download, None if the installer was never downloaded."""
+    record = load_state(project).get("download")
+    return record if isinstance(record, dict) and record.get("url") else None
+
+
 # -- cached fingerprint (web UI: project list refreshes often, sources can be GBs) --
 
 _FP_CACHE: dict = {}

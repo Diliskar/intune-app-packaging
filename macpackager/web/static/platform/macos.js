@@ -366,7 +366,7 @@ function macosView() {
       this.draft = null;
       this.importer = null;
       this.cancelUpdate();
-      this.wizard = { step: "source", error: null, upload: null, info: null, form: null,
+      this.wizard = { step: "source", error: null, upload: null, info: null, form: null, url: "", link: null,
                       folderTouched: false, identifierTouched: false, displayTouched: false, creating: false, dropActive: false };
     },
     cancelWizard() {
@@ -392,6 +392,21 @@ function macosView() {
       const file = ev.dataTransfer?.files?.[0];
       if (file) this.flowUpload(key, file);
     },
+    // A link instead of a file: the server downloads it, then inspects it (one job).
+    async flowUrl(key) {
+      const w = this[key];
+      const url = (w.url || "").trim();
+      if (!url) return;
+      if (!/^https:\/\/[^\s/]+\/\S*$/i.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/\S*$/i.test(url)) {
+        w.error = "Enter the https link to a .dmg or .pkg, like https://example.com/downloads/App.dmg.";
+        return;
+      }
+      await this.flowInspect(key, { url }, null);
+    },
+    linkHost(url) { return (/^[a-z]+:\/\/([^/:?#]+)/i.exec(url || "") || [])[1] || ""; },
+    signerText(signer) {
+      return signer?.team_id ? `${signer.name || "Team"} (${signer.team_id})` : "Not signed";
+    },
     async flowUpload(key, file) {
       const w = this[key];
       w.error = null;
@@ -416,7 +431,7 @@ function macosView() {
         const job = await api.post("/api/macos/inspect", body);
         Alpine.store("console").follow(job);
         if (w._es) w._es.close();           // an earlier inspection of this flow: its answer is not wanted any more
-        Object.assign(w, { step: "inspect", path, jobId: job.id });
+        Object.assign(w, { step: "inspect", path, link: body.url || null, jobId: job.id });
         const mine = () => this[key] && this[key].jobId === job.id;
         // Own subscription: the console may switch to another job meanwhile.
         w._es = api.followJob(job.id, {
@@ -428,7 +443,7 @@ function macosView() {
           end: () => {},
           error: (closed) => {      // the server went away for good: don't leave the spinner turning
             if (closed && mine() && this[key].step === "inspect") {
-              Object.assign(this[key], { step: "source", error: "The connection to the server was lost while inspecting. Choose the installer again." });
+              Object.assign(this[key], { step: "source", error: `The connection to the server was lost while ${this[key].link ? "downloading" : "inspecting"}. Choose the installer again.` });
             }
           },
         });
@@ -598,7 +613,9 @@ function macosView() {
       this.cancelWizard();
       this.importer = null;
       this.cancelUpdate();
+      // The recipe's download link is offered again: a "latest" link serves the next version in the same place.
       this.updater = { step: "source", project: this.selected, error: null, upload: null, info: null, check: null,
+                       url: this.detail.download?.url || "", link: null,
                        copy_source: false, remove_old: false, applying: false, dropActive: false };
     },
     cancelUpdate() {

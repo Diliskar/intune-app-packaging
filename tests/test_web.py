@@ -890,7 +890,7 @@ class MacosApiTest(WebBase):
         # the wizard already looked inside the installer: the payload tree can show the app at once
         self.assertNotIn("contents", info)
         self.assertEqual(d["installer"], {"known": True, "kind": "app", "inner": "Super App.app", "items": [
-            {"path": "/Applications/Super App.app", "bundle_id": "com.acme.superapp", "version": "4.5"}]})
+            {"path": "/Applications/Super App.app", "bundle_id": "com.acme.superapp", "version": "4.5"}], "signer": None})
 
         # a new download at the same path: unknown again, until it is inspected
         st = app.stat()

@@ -273,6 +273,14 @@
                   <button class="primary" @click="flowChoose('updater')">Choose from this Mac…</button>
                   <button @click="flowPickUpload('updater')">Upload…</button>
                 </div>
+                <div class="row center link-row">
+                  <input type="url" class="mono" placeholder="or paste a download link: https://…/App.dmg" x-model="updater.url"
+                         @keydown.enter.prevent="flowUrl('updater')" aria-label="Download link">
+                  <button :disabled="!updater.url.trim()" @click="flowUrl('updater')">Download</button>
+                </div>
+                <p class="muted small" x-show="detail?.download?.url">This is the link from the recipe<span
+                  x-show="detail?.download?.last">, last downloaded on <span x-text="fmt.date(detail?.download?.last?.at)"></span></span>.
+                  If it always leads to the latest version, Download fetches the new one.</p>
                 <p class="muted small">The installer so far: <span class="mono" x-text="detail?.source?.name"></span><span x-show="detail?.source?.exists === false"> (not on this Mac)</span><span
                   x-show="detail?.state?.version">, version <span x-text="detail?.state?.version"></span> in Intune</span>.</p>
                 <template x-if="updater.upload">
@@ -289,7 +297,8 @@
             <template x-if="updater.step === 'inspect'">
               <div class="card center-card">
                 <span class="spinner big"></span>
-                <p>Inspecting <span class="mono" x-text="updater.path ? updater.path.split('/').pop() : 'the upload'"></span>…</p>
+                <p x-show="!updater.link">Inspecting <span class="mono" x-text="updater.path ? updater.path.split('/').pop() : 'the upload'"></span>…</p>
+                <p x-show="updater.link">Downloading from <span class="mono" x-text="linkHost(updater.link)"></span>, then inspecting…</p>
                 <p class="muted small">Disk images are mounted and packages expanded to read bundle ids and versions. Progress is in the Activity panel.</p>
               </div>
             </template>
@@ -315,6 +324,9 @@
                   <dl>
                     <dt>Installer</dt><dd class="mono small wrap" x-text="updater.check.installer"></dd>
                     <dt>Contains</dt><dd class="mono small wrap" x-text="updater.check.inner || '—'"></dd>
+                    <dt>Signed by</dt><dd class="small wrap" x-text="signerText(updater.check.new_signer)"></dd>
+                    <dt x-show="updater.check.download">Downloaded from</dt>
+                    <dd x-show="updater.check.download" class="mono small wrap" x-text="updater.check.download?.final_url || ''"></dd>
                     <dt>Replaces</dt><dd class="mono small wrap" x-text="updater.check.current_source"></dd>
                   </dl>
                   <template x-if="updater.check.warnings.length > 0">
@@ -329,8 +341,9 @@
                   <label class="field check update-option" x-show="!updater.check.uploaded">
                     <input type="checkbox" x-model="updater.copy_source">
                     <span>Copy the installer into the project<small>Otherwise the recipe references <span class="mono" x-text="updater.check.source"></span>.</small></span></label>
-                  <p class="small" x-show="updater.check.uploaded">The upload is kept in the project's <code>source/</code> folder<span
-                    x-show="updater.check.replaces">, where it replaces the file of the same name</span>.</p>
+                  <p class="small" x-show="updater.check.uploaded">The <span x-text="updater.check.download ? 'download' : 'upload'"></span> is kept in the project's <code>source/</code> folder<span
+                    x-show="updater.check.replaces">, where it replaces the file of the same name</span>.<span
+                    x-show="updater.check.download"> The link is kept in the recipe for the next update.</span></p>
                   <label class="field check update-option" x-show="updateCanRemoveOld">
                     <input type="checkbox" x-model="updater.remove_old">
                     <span>Delete the previous installer from the project<small><span class="mono" x-text="updater.check.old_source.rel"></span>
@@ -369,7 +382,13 @@
                   <button class="primary" @click="wizardChoose()">Choose from this Mac…</button>
                   <button @click="wizardPickUpload()">Upload…</button>
                 </div>
-                <p class="muted small">Choose keeps a reference to the file (fast, also works for .app). Upload copies it into the project.</p>
+                <div class="row center link-row">
+                  <input type="url" class="mono" placeholder="or paste a download link: https://…/App.dmg" x-model="wizard.url"
+                         @keydown.enter.prevent="flowUrl('wizard')" aria-label="Download link">
+                  <button :disabled="!wizard.url.trim()" @click="flowUrl('wizard')">Download</button>
+                </div>
+                <p class="muted small">Choose keeps a reference to the file (fast, also works for .app). Upload and Download copy it into the project;
+                  a download link is kept in the recipe, so Update… can fetch the next version from it.</p>
                 <template x-if="wizard.upload">
                   <div class="task">
                     <div class="task-label">Uploading <span x-text="wizard.upload.name"></span>
@@ -384,7 +403,8 @@
             <template x-if="wizard.step === 'inspect'">
               <div class="card center-card">
                 <span class="spinner big"></span>
-                <p>Inspecting <span class="mono" x-text="wizard.path ? wizard.path.split('/').pop() : 'the upload'"></span>…</p>
+                <p x-show="!wizard.link">Inspecting <span class="mono" x-text="wizard.path ? wizard.path.split('/').pop() : 'the upload'"></span>…</p>
+                <p x-show="wizard.link">Downloading from <span class="mono" x-text="linkHost(wizard.link)"></span>, then inspecting…</p>
                 <p class="muted small">Disk images are mounted and packages expanded to read bundle ids and versions. Progress is in the Activity panel.</p>
               </div>
             </template>
@@ -402,11 +422,14 @@
                   </div>
                   <dl>
                     <template x-for="a in wizard.info.apps" :key="a.bundle_id">
-                      <div class="dl-row"><dt>App</dt><dd><span class="mono small" x-text="a.bundle_id"></span> <span x-text="a.version"></span></dd></div>
+                      <div class="dl-row"><dt>App</dt><dd><span class="mono small wrap" x-text="a.bundle_id"></span> <span x-text="a.version"></span></dd></div>
                     </template>
                     <template x-if="wizard.info.pkg_identifier">
                       <div class="dl-row"><dt>Package</dt><dd><span class="mono small" x-text="wizard.info.pkg_identifier"></span> <span x-text="wizard.info.pkg_version"></span></dd></div>
                     </template>
+                    <dt>Signed by</dt><dd x-text="signerText(wizard.info.signer)"></dd>
+                    <dt x-show="wizard.info.download">Downloaded from</dt>
+                    <dd x-show="wizard.info.download" class="mono small wrap" x-text="wizard.info.download?.final_url || ''"></dd>
                     <dt>Will be built as</dt>
                     <dd x-text="wizard.info.kind === 'app' ? 'pkg with the app in /Applications' : 'vendor pkg, passed through unchanged until you add files or scripts'"></dd>
                   </dl>
@@ -803,6 +826,11 @@
                     <dd x-show="detail.source.size" x-text="fmt.bytes(detail.source.size)"></dd>
                     <dt>Path</dt>
                     <dd class="mono small wrap" x-text="detail.source.path"></dd>
+                    <dt x-show="detail.installer?.signer">Signed by</dt>
+                    <dd x-show="detail.installer?.signer" x-text="signerText(detail.installer?.signer)"></dd>
+                    <dt x-show="detail.download?.url">Download link</dt>
+                    <dd x-show="detail.download?.url"><span class="mono small wrap" x-text="detail.download?.url"></span>
+                      <span class="muted small" x-show="detail.download?.last" x-text="'last downloaded ' + fmt.date(detail.download?.last?.at)"></span></dd>
                     <dt>Identifier</dt>
                     <dd class="mono" x-text="recipe.identifier"></dd>
                   </dl>

@@ -25,7 +25,8 @@ from ..builder import BuildResult, _safe
 from ..intune.content import APPS, portal_url
 from ..project import ICON_TYPES, Project, load_project
 from ..recipe_io import read_recipe, recipe_file, render_recipe, validate_text, write_text_validated
-from ..state import import_warnings, load_contents, load_state, save_contents, upload_history
+from ..state import (import_warnings, load_contents, load_download, load_state, save_contents, save_download,
+                     upload_history)
 from ..util import PackagingError, log
 from .api_common import get_ctx
 from .app import WebContext
@@ -149,7 +150,18 @@ def _installer(project: Project) -> dict:
     if contents is None:
         return {"known": False, "kind": None, "inner": None, "items": []}
     return {"known": True, "kind": contents.get("kind"), "inner": contents.get("inner"),
-            "items": contents.get("items") or []}
+            "items": contents.get("items") or [], "signer": contents.get("signer")}
+
+
+def _download(project: Project) -> Optional[dict]:
+    """The recipe's download link and what is on record about the last download from it."""
+    from ..download import host_of
+    last = load_download(project)
+    if not project.download_url and not last:
+        return None
+    url = project.download_url
+    return {"url": url, "host": host_of(url) if url else None,
+            "last": last if last and (not url or last.get("url") == url) else None}
 
 
 def _active_job(ctx: WebContext, name: str) -> Optional[dict]:
@@ -226,6 +238,7 @@ def get_project(name: str, ctx: WebContext = Depends(get_ctx)):
         "signing": _signing(project),
         "source": {**_file_info(project.source, d), "kind": INSTALLER_KINDS.get(project.source.suffix.lower())},
         "installer": _installer(project),
+        "download": _download(project),
         "files": [{**_file_info(f.src, d), "dest": f.dest, "mode": f"{f.mode:04o}" if f.mode is not None else None}
                   for f in project.files],
         "scripts": {"preinstall": _file_info(project.preinstall, d),
@@ -623,6 +636,7 @@ def read_image(name: str, rel: str, ctx: WebContext = Depends(get_ctx)):
 
 INCOMING = ".incoming"
 CONTENTS_FILE = "contents.json"
+DOWNLOAD_FILE = "download.json"      # the record of the download, when the installer came from a link
 SOURCE_FILE = "source-path"          # the installer an inspection was for, when it was not uploaded
 INCOMING_ID = re.compile(r"^[0-9a-f]{16}$")
 INCOMING_MAX_AGE = 24 * 3600
@@ -679,6 +693,18 @@ def upload_incoming(file: UploadFile = File(...), ctx: WebContext = Depends(get_
 class InspectIn(BaseModel):
     path: Optional[str] = None           # installer on this Mac
     incoming_id: Optional[str] = None    # or an uploaded installer
+    url: Optional[str] = None            # or a link to download it from (it then counts as uploaded)
+
+
+def _incoming_download(incoming: Optional[Path]) -> Optional[dict]:
+    """The download record of an installer that was fetched from a link, else None."""
+    if incoming is None:
+        return None
+    try:
+        record = json.loads((incoming / DOWNLOAD_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) and record.get("url") else None
 
 
 def _unique_folder(ctx: WebContext, folder: str) -> str:
@@ -690,14 +716,19 @@ def _unique_folder(ctx: WebContext, folder: str) -> str:
 
 @router.post("/inspect")
 def inspect(body: InspectIn, request: Request, ctx: WebContext = Depends(get_ctx)):
+    from ..download import check_url, host_of
     from ..scaffold import inspect_installer
     from .api_common import effective_prefix, path_allowed
 
+    url = None
     if body.incoming_id:
         d = _incoming_dir(ctx, body.incoming_id)
         source = _incoming_installer(d)
         if source is None:
             raise HTTPException(404, "uploaded installer not found")
+    elif body.url:
+        url, source = check_url(body.url), None      # refused here, before a job is made for it
+        d = _new_incoming(ctx)
     elif body.path:
         source = Path(body.path).expanduser().resolve()
         if not path_allowed(request, source):
@@ -708,26 +739,40 @@ def inspect(body: InspectIn, request: Request, ctx: WebContext = Depends(get_ctx
             raise HTTPException(404, f"not found: {source}")
         d = _new_incoming(ctx)  # holds the extracted icon until the project is created
     else:
-        raise HTTPException(400, "path or incoming_id is required")
+        raise HTTPException(400, "path, incoming_id or url is required")
     prefix = effective_prefix(request)
 
     def run(reporter):
+        nonlocal source
+        record = _incoming_download(d)
+        if url:
+            from ..download import fetch
+            try:
+                got = fetch(url, d, reporter)
+            except BaseException:
+                shutil.rmtree(d, ignore_errors=True)
+                raise
+            source, record = got.path, got.record()
+            (d / DOWNLOAD_FILE).write_text(json.dumps(record))
         reporter.log(f"inspecting {source.name}")
         info = inspect_installer(source, prefix, icon_out=d / "icon.png")
         info["suggested"]["folder"] = _unique_folder(ctx, info["suggested"]["folder"])
         info["incoming_id"] = d.name
-        info["uploaded"] = bool(body.incoming_id)
+        info["uploaded"] = bool(body.incoming_id or url)       # the file is in .incoming and moves into the project
+        info["download"] = record
+        info["signer"] = info["contents"].get("signer")
         info["icon_url"] = f"/api/macos/incoming/{d.name}/icon" if info.pop("icon") else None
         info["prefix"] = prefix
         (d / CONTENTS_FILE).write_text(json.dumps(info.pop("contents")))   # for the project made from it
-        if not body.incoming_id:
+        if not info["uploaded"]:
             (d / SOURCE_FILE).write_text(str(source))
         apps = info["apps"]
         reporter.log(f"found {info['inner']}: " + (f"{apps[0]['bundle_id']} {apps[0]['version']}" if apps
                                                      else f"pkg {info['pkg_identifier']} {info['pkg_version']}"))
         return info
 
-    return ctx.jobs.submit("inspect", f"Inspect {source.name}", run).summary()
+    title = f"Download from {host_of(url)}" if url else f"Inspect {source.name}"
+    return ctx.jobs.submit("inspect", title, run).summary()
 
 
 @router.get("/incoming/{incoming_id}/icon")
@@ -763,6 +808,7 @@ def create_project(body: CreateIn, request: Request, ctx: WebContext = Depends(g
         raise HTTPException(409, f"a project folder named '{body.folder}' already exists")
     incoming = _incoming_dir(ctx, body.incoming_id) if body.incoming_id else None
     uploaded = _incoming_installer(incoming) if incoming else None
+    download = _incoming_download(incoming) if uploaded is not None else None
 
     if uploaded is not None:
         src_path, move = uploaded, True
@@ -791,7 +837,13 @@ def create_project(body: CreateIn, request: Request, ctx: WebContext = Depends(g
         project = scaffold_create(d, name=body.name, source=recipe_source, identifier=body.identifier.strip(),
                                   version=body.version or "1.0", publisher=body.publisher.strip() or "Unknown",
                                   display_name=(body.display_name or "").strip() or None,
-                                  description=(body.description or "").strip() or None)
+                                  description=(body.description or "").strip() or None,
+                                  download_url=download["url"] if download else None)
+        if download:
+            try:
+                save_download(project, download)
+            except OSError:
+                pass
         if incoming and (incoming / "icon.png").is_file():  # where the builder puts the extracted icon
             (d / "dist").mkdir(exist_ok=True)
             shutil.copy2(incoming / "icon.png", d / "dist" / f"{_safe(project.name)}.png")
@@ -851,12 +903,14 @@ def update_project(name: str, body: UpdateIn, request: Request, dry_run: bool = 
 
     old = project.source
     same_file = old.exists() and installer.exists() and old.resolve() == installer.resolve()
+    download = _incoming_download(incoming) if uploaded is not None else None
     if dry_run:
-        check = check_update(project, contents, installer.name)
+        check = check_update(project, contents, installer.name, download=download)
         if same_file:
             check.warnings.insert(0, "this is the installer the project already uses")
         replaces = uploaded is not None and (d / "source" / installer.name).exists()
         return {**check.to_dict(), "uploaded": uploaded is not None, "source": str(installer),
+                "download": download,
                 "icon_url": f"/api/macos/incoming/{incoming.name}/icon" if (incoming / "icon.png").is_file() else None,
                 # as the project keeps its installer so far: inside the folder, or by reference
                 "copy_default": _rel_inside(old, d) is not None,
@@ -867,7 +921,7 @@ def update_project(name: str, body: UpdateIn, request: Request, dry_run: bool = 
     if same_file:
         raise PackagingError("this is the installer the project already uses")
     apply_update(project, installer, copy=body.copy_source and uploaded is None, move=uploaded is not None,
-                 contents=contents, remove_old=body.remove_old)
+                 contents=contents, remove_old=body.remove_old, download=download)
     project = load_project(d)
     if (incoming / "icon.png").is_file():            # where the builder puts the extracted icon
         (d / "dist").mkdir(exist_ok=True)

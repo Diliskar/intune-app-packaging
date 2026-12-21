@@ -19,7 +19,7 @@ from typing import List, Optional
 
 from .project import Project, load_project
 from .sources import contents_primary
-from .state import load_contents, load_state, save_contents
+from .state import load_contents, load_download, load_state, save_contents, save_download
 from .util import PackagingError
 
 
@@ -52,17 +52,30 @@ class UpdateCheck:
     current_source: str                      # the installer the recipe names now
     relation: str = "unknown"                # newer | same | older | unknown
     version_pinned: Optional[str] = None     # the recipe's own `version:`, which follows the new installer
+    new_signer: Optional[dict] = None        # {"team_id", "name"}: who signed it; None = unsigned or unknown
+    current_signer: Optional[dict] = None    # the same for the installer so far, if that is on record
     warnings: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
-def check_update(project: Project, contents: dict, installer_name: str) -> UpdateCheck:
-    """Compare a new installer (`contents`: sources.describe_contents) with what the project has now."""
+def signer_text(signer: Optional[dict]) -> str:
+    if not signer or not signer.get("team_id"):
+        return "nobody (unsigned)"
+    return f"{signer.get('name') or 'team'} ({signer['team_id']})"
+
+
+def check_update(project: Project, contents: dict, installer_name: str,
+                 download: Optional[dict] = None) -> UpdateCheck:
+    """Compare a new installer (`contents`: sources.describe_contents) with what the project has now.
+
+    download: the record of its download (download.Download.record()), if it came from a link.
+    """
     new_bundle, new_version = contents_primary(contents)
     state = load_state(project)
-    own_bundle, own_version = contents_primary(load_contents(project))
+    own = load_contents(project)
+    own_bundle, own_version = contents_primary(own)
     app_id = project.intune.app_id if project.intune else None
     if app_id and state.get("app_id") == app_id and state.get("version"):
         current_version, current_bundle, where = str(state["version"]), state.get("bundle_id") or own_bundle, "intune"
@@ -73,7 +86,11 @@ def check_update(project: Project, contents: dict, installer_name: str) -> Updat
     check = UpdateCheck(installer=installer_name, kind=contents.get("kind"), inner=contents.get("inner"),
                         new_version=new_version, new_bundle_id=new_bundle, current_version=current_version,
                         current_bundle_id=current_bundle, current_from=where, current_source=project.source.name,
-                        version_pinned=project.version)
+                        version_pinned=project.version, new_signer=contents.get("signer") or None)
+    # Who signed the installer so far: recorded with the upload, else what an inspection of the
+    # project's own installer found. Unknown for packages that were uploaded before this was kept.
+    recorded = state.get("signer") if where == "intune" else None
+    check.current_signer = (recorded if isinstance(recorded, dict) else None) or (own or {}).get("signer") or None
     order = compare_versions(new_version, current_version)
     check.relation = {1: "newer", 0: "same", -1: "older", None: "unknown"}[order]
     place = "in Intune" if where == "intune" else "in the project now"
@@ -94,6 +111,15 @@ def check_update(project: Project, contents: dict, installer_name: str) -> Updat
                               "look at the payload and the scripts (Edit) before you publish")
     if project.version and new_version and project.version != new_version:
         check.warnings.append(f"the recipe sets the version itself ({project.version}): it is changed to {new_version}")
+    old_team = (check.current_signer or {}).get("team_id")
+    new_team = (check.new_signer or {}).get("team_id")
+    if old_team and new_team != old_team:
+        check.warnings.append(f"this installer is signed by {signer_text(check.new_signer)}, the one so far by "
+                              f"{signer_text(check.current_signer)}: make sure it really comes from the vendor")
+    last = load_download(project)
+    if download and last and download.get("sha256") and download["sha256"] == last.get("sha256"):
+        check.warnings.insert(0, f"the link serves the same file as at the last download ({str(last.get('at', ''))[:10]}): "
+                                 "there is nothing new in it")
     return check
 
 
@@ -109,13 +135,15 @@ def _remove(path: Path) -> None:
 
 
 def apply_update(project: Project, installer: Path, *, copy: bool = False, move: bool = False,
-                 contents: Optional[dict] = None, remove_old: bool = False) -> Project:
+                 contents: Optional[dict] = None, remove_old: bool = False,
+                 download: Optional[dict] = None) -> Project:
     """Make `installer` the project's installer. Returns the project as it is afterwards.
 
     copy / move: put the file into the project's source/ folder (replacing one of the same
     name); otherwise the recipe points at it where it is. contents: what an inspection found
     in it, kept for the payload tree and the publish preview. remove_old: delete the previous
-    installer, if it was a different file inside the project folder.
+    installer, if it was a different file inside the project folder. download: the record of the
+    installer's download; its link becomes the recipe's `download: url:`.
     """
     from .recipe_io import set_value
 
@@ -156,12 +184,19 @@ def apply_update(project: Project, installer: Path, *, copy: bool = False, move:
     new_version = contents_primary(contents)[1]
     if project.version and new_version and project.version != new_version:
         set_value(project.recipe, ["version"], new_version)
+    if download and download.get("url") and download["url"] != project.download_url:
+        set_value(project.recipe, ["download", "url"], download["url"])
     updated = load_project(project.recipe)
     if contents:
         try:
             save_contents(updated, contents)
         except OSError:
             pass                                               # a cache: the next build finds out again
+    if download:
+        try:
+            save_download(updated, download)
+        except OSError:
+            pass                                               # only costs a download that could have been skipped
     try:
         inside = old.resolve().is_relative_to(base.resolve())
     except OSError:

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import contextlib
 import plistlib
+import re
 import shutil
+import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
@@ -40,6 +42,8 @@ class SourceInfo:
     is_distribution: bool = False
     # For distribution pkgs: expanded component directories (in a temp dir).
     expanded_components: List[Path] = field(default_factory=list)
+    # Who signed the app or pkg: {"team_id", "name"}; None when unsigned or unknown (read_signer).
+    signer: Optional[dict] = None
 
     @property
     def primary_bundle(self) -> Optional[BundleInfo]:
@@ -65,7 +69,7 @@ def describe_contents(src: SourceInfo) -> dict:
     outer = [b for b in src.bundles
              if not any(b.install_path.rstrip("/").startswith(p + "/") for p in paths)]
     return {"kind": src.kind, "inner": src.path.name, "pkg_identifier": src.pkg_identifier,
-            "pkg_version": src.pkg_version,
+            "pkg_version": src.pkg_version, "signer": src.signer,
             "items": [{"path": b.install_path.rstrip("/"), "bundle_id": b.bundle_id, "version": b.version}
                       for b in outer]}
 
@@ -79,6 +83,44 @@ def contents_primary(contents: Optional[dict]) -> tuple:
         if str(item.get("path", "")).endswith(".app"):
             return item.get("bundle_id") or None, str(item["version"]) if item.get("version") else None
     return contents.get("pkg_identifier") or None, str(contents["pkg_version"]) if contents.get("pkg_version") else None
+
+
+# ------------------------------------------------------------------ signer
+
+_TEAM = re.compile(r"\(([A-Z0-9]{10})\)\s*$")
+
+
+def _signer(authority: Optional[str], team_id: Optional[str] = None) -> Optional[dict]:
+    """'Developer ID Installer: Google LLC (EQHXZ8M8AV)' -> {"team_id": "EQHXZ8M8AV", "name": "Google LLC"}"""
+    authority = (authority or "").strip()
+    found = _TEAM.search(authority)
+    team_id = team_id or (found.group(1) if found else None)
+    if not team_id:
+        return None
+    name = _TEAM.sub("", authority).split(":", 1)[-1].strip()
+    return {"team_id": team_id, "name": name or None}
+
+
+def read_signer(path: Path) -> Optional[dict]:
+    """Who signed an .app or a .pkg: {"team_id", "name"}. None when it is unsigned, signed ad hoc,
+    or the answer can't be read. Only reads; says nothing about notarisation or trust.
+
+    The team id is what stays the same from one version of a vendor's installer to the next, so
+    a new installer can be compared with the one before it (update.check_update).
+    """
+    try:
+        if path.suffix.lower() == ".app":
+            out = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=2", str(path)],
+                                 capture_output=True, timeout=60).stderr.decode(errors="replace")
+            team = re.search(r"^TeamIdentifier=([A-Z0-9]{10})\s*$", out, re.M)
+            authority = re.search(r"^Authority=(.+)$", out, re.M)
+            return _signer(authority.group(1) if authority else None, team.group(1) if team else None)
+        out = subprocess.run(["/usr/sbin/pkgutil", "--check-signature", str(path)],
+                             capture_output=True, timeout=300).stdout.decode(errors="replace")
+        first = re.search(r"^\s*1\.\s+(.+)$", out, re.M)       # the leaf of the certificate chain
+        return _signer(first.group(1)) if first else None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 # --------------------------------------------------------------------- .app
@@ -168,6 +210,7 @@ def inspect_pkg(pkg: Path, workdir: Path) -> SourceInfo:
     else:
         ident, ver, bundles = _parse_package_info(expanded / "PackageInfo")
         info.pkg_identifier, info.pkg_version, info.bundles = ident, ver, bundles
+    info.signer = read_signer(pkg)
     return info
 
 
@@ -229,7 +272,8 @@ def open_source(source: Path, workdir: Path, app_install_dir: str = "/Applicatio
             with open_source(inner, workdir, app_install_dir) as info:
                 yield info
     elif suffix == ".app":
-        yield SourceInfo(kind="app", path=source, bundles=[read_app(source, app_install_dir)])
+        yield SourceInfo(kind="app", path=source, bundles=[read_app(source, app_install_dir)],
+                         signer=read_signer(source))
     elif suffix in (".pkg", ".mpkg"):
         yield inspect_pkg(source, workdir)
     else:

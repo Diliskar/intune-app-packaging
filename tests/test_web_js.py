@@ -869,6 +869,55 @@ class UpdateViewTest(unittest.TestCase):
         self.assertEqual(r["posts"], [{"path": "/Users/a/Downloads/Demo-1.1.pkg"}, {"incoming_id": "feedfeedfeedfeed"}])
 
 
+    def test_a_download_link(self):
+        r = self.run_js(self.SETUP + """
+  // Update…: the recipe's link is offered again; a new package starts with an empty field
+  server.download = { url: "https://example.com/latest", host: "example.com", last: null };
+  view.detail.download = server.download;
+  view.startUpdate();
+  const offered = view.updater.url;
+  view.updater.url = "  https://dl.example.com/files/Demo-1.1.pkg  ";
+  await view.flowUrl("updater");
+  const inspecting = { step: view.updater.step, link: view.updater.link, host: view.linkHost(view.updater.link), path: view.updater.path };
+  checkAnswer = check({ uploaded: true, download: { url: "https://dl.example.com/files/Demo-1.1.pkg" },
+                        new_signer: { team_id: "ABCDE12345", name: "Example Corp" } });
+  await detected({ ...INFO, uploaded: true });
+  const compare = { step: view.updater.step, signer: view.signerText(view.updater.check.new_signer) };
+  // a failed download goes back to the field, with the link still in it
+  view.updateBack();
+  await view.flowUrl("updater");
+  follows[follows.length - 1].handlers.status({ status: "failed", error: "the link leads to a web page at dl.example.com" });
+  const failed = { step: view.updater.step, error: view.updater.error, url: view.updater.url.trim() };
+  // what is no https link never reaches the server
+  const before = posts.length;
+  const refused = [];
+  for (const bad of ["", "   ", "example.com/App.dmg", "http://example.com/App.dmg", "ftp://example.com/App.dmg", "https://example.com"]) {
+    Object.assign(view.updater, { url: bad, error: null });
+    await view.flowUrl("updater");
+    refused.push([view.updater.step, !!view.updater.error]);
+  }
+  const unsent = posts.length - before;
+  view.cancelUpdate();
+  view.newPackage();
+  const empty = view.wizard.url;
+  view.wizard.url = "http://127.0.0.1:8000/Demo.dmg";
+  await view.flowUrl("wizard");
+  return { offered, inspecting, compare, failed, refused, unsent, empty, wizard: [view.wizard.step, view.wizard.link],
+           posts: posts.filter((p) => p[0] === "/api/macos/inspect").map((p) => p[1]),
+           unsigned: view.signerText(null), nameless: view.signerText({ team_id: "ABCDE12345", name: null }) };
+""")
+        link = "https://dl.example.com/files/Demo-1.1.pkg"
+        self.assertEqual(r["offered"], "https://example.com/latest")
+        self.assertEqual(r["inspecting"], {"step": "inspect", "link": link, "host": "dl.example.com", "path": None})
+        self.assertEqual(r["compare"], {"step": "compare", "signer": "Example Corp (ABCDE12345)"})
+        self.assertEqual(r["failed"], {"step": "source", "error": "the link leads to a web page at dl.example.com", "url": link})
+        self.assertEqual(r["refused"], [["source", False], ["source", False]] + [["source", True]] * 4)
+        self.assertEqual((r["unsent"], r["empty"]), (0, ""))
+        self.assertEqual(r["wizard"], ["inspect", "http://127.0.0.1:8000/Demo.dmg"])
+        self.assertEqual(r["posts"], [{"url": link}, {"url": link}, {"url": "http://127.0.0.1:8000/Demo.dmg"}])
+        self.assertEqual((r["unsigned"], r["nameless"]), ("Not signed", "Team (ABCDE12345)"))
+
+
 NETWORK_STUBS = """
 const net = { down: false }, routes = {}, requests = [], sources = [];
 const fetch = async (url, opts) => {

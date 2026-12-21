@@ -67,6 +67,7 @@ class Project:
     signing_identity: Optional[str] = None  # overrides the global identity
     intune: Optional[IntuneSettings] = None
     recipe: Optional[Path] = None  # the recipe file this project was loaded from
+    download_url: Optional[str] = None  # where the installer comes from (download.py); `source` is the file
 
     @property
     def has_customisations(self) -> bool:
@@ -124,6 +125,16 @@ def load_project(recipe: Path) -> Project:
             raise PackagingError(f"file not found: {src}")
         files.append(FileItem(src=src, dest=str(item["dest"]), mode=_mode(item.get("mode"))))
 
+    download = data.get("download")
+    if download is not None and not isinstance(download, dict):
+        raise PackagingError("download must be a mapping with a 'url', e.g.\ndownload:\n  url: https://example.com/App.dmg")
+    download_url = (download or {}).get("url")
+    if download_url is not None:
+        from .download import check_url
+        if not isinstance(download_url, str):
+            raise PackagingError(f"download.url must be a link, got {download_url!r}")
+        download_url = check_url(download_url)
+
     scripts = data.get("scripts") or {}
     project = Project(
         base_dir=base,
@@ -138,6 +149,7 @@ def load_project(recipe: Path) -> Project:
         signing_enabled=_optional_bool((data.get("signing") or {}).get("enabled"), "signing.enabled"),
         signing_identity=(data.get("signing") or {}).get("identity"),
         recipe=recipe,
+        download_url=download_url,
     )
     for script in (project.preinstall, project.postinstall):
         if script and not script.is_file():
