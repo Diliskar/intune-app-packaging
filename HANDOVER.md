@@ -33,7 +33,7 @@ Session 8 (2026-12-21) built **installers from a download link** (`download.py`,
 field in the wizard and in Update…, `init`/`update` with a link, who signed an installer), the
 first of two steps the user asked for; the second is an **update tracker** (automatic checks,
 updates approved by hand). Design and decisions: PLAN.md section 6a. It is **merged into
-`main`** at the user's request (not pushed: they asked for the merge only; ask). Confirmed by
+`main`** and pushed at the user's request. Confirmed by
 unit tests, in headless Chrome against the pretend Graph, and with one real download
 (TESTING.md section 15). Nothing of it was published to the tenant, and the user has not
 looked at it in their own browser yet.
