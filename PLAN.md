@@ -342,7 +342,28 @@ Two ideas of the user (2026-12-21), built as one feature in two steps.
   refusal (user's question 2026-12-21, "could this break it?": it only reads, and with
   updates approved by hand a warning is enough; it fits "warnings never block").
 
-**Step 2, to build: the update tracker.** Decided with the user on 2026-12-21:
+**Step 2, done (session 9): the update tracker** (`tracker.py`, `macpackager check`, the note
+and the *New versions* row in the page; README, "Watch for new versions"). How it turned out:
+- The source is one key in the recipe: `updates: sparkle: <feed>` or `updates: cask: <token>`.
+  The answer of the last check is in the state file (`update_check`) and is read against what
+  the project has *now*, so the same record says "available", then "in the project, not
+  published yet", then "up to date" as an update goes through.
+- The feed is found, not typed: `SUFeedURL` is read at every inspection. The catalogue entry
+  is found by a search (the app's file name and bundle id against what each entry installs
+  and quits) and picked by the user (decided 2026-12-21: search rather than type the token).
+- Checks run while the page is open (user, 2026-12-21: until there is a hosted version): on
+  load and on focus, each source at most every four hours, and on **Check now**.
+- "Get <version>" fetches the feed's installer; for the catalogue it fetches the recipe's own
+  download link when there is one (the catalogue's link is a volunteer's pointer, the recipe's
+  the user's choice: Chrome's enterprise pkg). A link found by a check is not written to the
+  recipe.
+- Not built: verifying a feed's EdDSA signature (`sparkle:edSignature` against the
+  `SUPublicEDKey` of the version in the project), checks while the page is closed, a
+  notification outside the page, a catalogue search from the command line, the catalogue in
+  the wizard (it is offered in the Source card once the project exists), per-processor
+  installers (the catalogue's Intel link is only pointed out).
+
+What was decided with the user on 2026-12-21, before it was built:
 - **Checks run automatically, updates are approved by hand.** A check may download nothing
   or only look; it never changes the recipe and never publishes. An update found by a check
   goes through Update… and the publish preview like any other.
@@ -371,10 +392,12 @@ Two ideas of the user (2026-12-21), built as one feature in two steps.
   or the hosted version), and whether a found update should be announced anywhere but in
   the page.
 
-**Later: `.zip` installers** (user, 2026-12-21: include it later). Many vendors ship the app
-zipped. Needs `sources.open_source` to unpack a zip (`ditto -x -k`, which keeps the
-symlinks and extended attributes a code signature needs) and to find the `.app`/`.pkg` inside, as it does for a
-dmg; then uploads and downloads can accept it. Today a zip is refused with a message.
+**`.zip` installers, done (session 9;** user, 2026-12-21: "if we need zip, include it", and
+feeds often offer the app zipped). `sources.open_source` checks the archive (no password, no
+entry that leads outside it, a size limit), unpacks it with `ditto -x -k`, which keeps the
+symlinks and extended attributes a code signature needs, and finds the one `.app`, `.pkg` or
+`.dmg` inside, at the top level or in the single folder that wraps everything. Files, uploads
+and links accept it. Other archives (`.tar.gz`, `.7z`) are not opened.
 
 ## 7. Roadmap
 
@@ -383,7 +406,7 @@ dmg; then uploads and downloads can accept it. Today a zip is refused with a mes
 | **1a (this PoC)** | Engine + CLI: inspect, init, build, publish (create + upload + assign), list apps. Offline tests. |
 | 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M5 done (section 5). |
 | 2 | Import from Intune, publish preview, guided update, upload history (all done); rollback to be decided. |
-| 2a | Installer from a download link (done, section 6a); update tracker: automatic checks, updates approved by hand (to build, sources to be decided); `.zip` installers later. |
+| 2a | Installer from a download link, update tracker (automatic checks while the page is open, updates approved by hand; the app's feed or the Homebrew cask catalogue), `.zip` installers: all done (section 6a). |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
 

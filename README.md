@@ -169,7 +169,8 @@ macpackager publish projects/firefox --dry-run          # what a publish would c
 macpackager publish projects/firefox                    # build + upload + assign
 macpackager update projects/firefox ~/Downloads/Firefox\ 135.0.dmg   # a new installer version for the project
 macpackager init https://example.com/downloads/App.dmg projects/app   # the installer from a download link
-macpackager update projects/app                         # fetch the next version from the recipe's link
+macpackager update projects/app                         # fetch the next version (update source, else the recipe's link)
+macpackager check                                       # look for new versions of every project's app; changes nothing
 macpackager apps                                        # list macOS PKG apps in the tenant
 macpackager import "Google Chrome" projects/chrome      # make a project from an app that is in Intune
 macpackager groups "Mac"                                # find group ids/names for assignments
@@ -272,7 +273,7 @@ macpackager update projects/app https://example.com/downloads/App-2.dmg # a new 
 macpackager update projects/app [--force]                               # ... or from the recipe's own link
 ```
 
-Instead of a file, `init` and `update` take an https link to a `.dmg` or `.pkg` (in the web
+Instead of a file, `init` and `update` take an https link to a `.dmg`, `.pkg` or `.zip` (in the web
 UI: the link field under **Choose** and **Upload**, in the wizard and in **Update…**). The
 file is downloaded into the project's `source/` folder and the link is written to the recipe:
 
@@ -289,12 +290,66 @@ download:
 - Nothing is published by a download. As with every update, the new installer is compared
   with what is in Intune first, and `publish` (or the preview in the web UI) is your approval.
 - Only https is accepted, also for every redirect on the way. A link that leads to a web
-  page or a `.zip` is refused with a message that says so.
+  page is refused with a message that says so.
+- A `.zip` is an installer like the others (as a file, an upload or a link) when it holds one
+  `.app`, `.pkg` or `.dmg`, at its top level or inside the one folder it wraps everything in.
+  It is unpacked with `ditto`, so the app keeps its symlinks, permissions and code signature.
+  An archive with a password, or one whose entries point outside the archive, is refused.
 - **Signed by** shows who signed the installer (the developer's name and team id). When a
   new installer is signed by someone else than the one before it, or not at all, the
   comparison warns: the team id is what stays the same from one version of a vendor's
   installer to the next. It is a warning, not a refusal; packages uploaded before this was
   recorded have nothing to compare with yet.
+
+### Watch for new versions
+
+```sh
+macpackager check                       # every project in the projects folder
+macpackager check projects/rectangle    # one project
+macpackager update projects/rectangle   # take the version that was found: download, compare; then `publish`
+```
+
+A project can name where new versions of its app are looked for. A check only reads: it never
+changes the recipe and never publishes. What it finds is a link, and a link goes through
+**Update…** (or `macpackager update`), the comparison with Intune and the publish preview like
+any other installer, so every update is still approved by you.
+
+```yaml
+updates:
+  sparkle: https://rectangleapp.com/downloads/updates.xml    # the app's own update feed
+# or
+updates:
+  cask: google-chrome                                        # its entry in the Homebrew cask catalogue
+```
+
+- **The app's own update feed** (`sparkle:`). Apps that update themselves with Sparkle name
+  the address of their feed inside the app. The tool reads it when an installer is inspected
+  (wizard, `init`, **Update…**) and offers to watch it; nobody has to type it. It is the
+  vendor's own list of versions, with the link to each installer. For a project made before
+  this existed: **Look for the app's update feed** in the Source card, then **Watch it**.
+- **The Homebrew cask catalogue** (`cask:`), for apps without a feed (Chrome, most installer
+  packages). **Search the catalogue…** in the Source card looks for the entry that installs
+  this app (by its file name, bundle id and name; type to narrow the list) and you pick it.
+  The catalogue is a community-kept list (github.com/Homebrew/homebrew-cask), not run by the
+  vendors. It hosts no installers: it names a version and the vendor's download link. If the
+  recipe names a download link of its own (`download: url:`, say the vendor's enterprise
+  package), that one is fetched and the catalogue only tells the version. Where the catalogue
+  lists a checksum, the download is compared with it; who signed the installer is compared
+  as always. The catalogue is fetched at most once a day (20 MB) and a slimmed copy is kept
+  in `~/.config/macpackager/cache/`.
+- **In the web UI** the sources are asked while the page is open (when it loads and when the
+  window gets the focus again, each source at most every four hours; **Check now** asks at
+  once). The project list flags a project with `↑ 2.0.7 available`, the project shows a note
+  with what was found and one button, **Get 2.0.7…**, which downloads the installer and
+  opens the comparison of **Update…**. Nothing runs while the page is closed.
+- The version found is compared with the one **in Intune** (before the first publish: with
+  the project's installer). A note says when the new version needs a newer macOS than the
+  recipe's minimum, when the catalogue's link is the Apple silicon installer and another
+  one is listed for Intel Macs, or when the catalogue marks the entry as deprecated.
+- A link found by a check belongs to one version. It is recorded with the download, but it
+  does not become the recipe's `download: url:`.
+- Requests to feeds and to the catalogue carry nothing about you or your tenant: https only,
+  a generic User-Agent, no cookies.
 
 ### Import an app that is already in Intune
 

@@ -381,6 +381,46 @@ download (below). Nothing was published to the tenant.
       "latest" link over a version change (Chrome's is the candidate).
 - [ ] A real update from a link published to the tenant.
 
+## 16. Update tracker and `.zip` installers (session 9)
+
+Checked on 2026-12-21 by unit tests (`tests/test_tracker.py`, `tests/test_zip.py`, the view in
+`tests/test_web_js.py`) against a web server on this Mac, in headless Chrome against the pretend
+Graph, and against the real sources read-only (Rectangle's feed, formulae.brew.sh). Nothing was
+published to the tenant, and no project in `projects/` was changed.
+- [x] **Real feed, command line:** a scratch project made from the Rectangle 2.0.5 dmg
+      (`init` found the feed and wrote `updates: sparkle:`): `check` says *2.0.6 available*,
+      with the note that 2.0.6 needs macOS 14.0; `update` without an installer downloads
+      2.0.6 from download.rectangleapp.com; `check` then says *up to date*, and `update`
+      *nothing to do*.
+- [x] **Real feed, page:** the wizard with the 2.0.5 dmg shows *Update feed* and the ticked
+      **Watch for new versions**; the list flags `↑ 2.0.6 available`; after a publish (pretend
+      Graph) the note says *In Intune: 2.0.5*; **Get 2.0.6…** downloads, compares (*newer*, same
+      signer), **Use this installer**, the preview, **Upload and publish**; afterwards no note,
+      no flag, *up to date (it offers 2.0.6)*.
+- [x] **Stop watching** takes `updates:` out of the recipe; **Watch it** puts it back and asks
+      at once. A project whose kept contents predate this session: **Look for the app's update
+      feed** (an inspection), then **Watch it**.
+- [x] **Real catalogue, page:** **Search the catalogue…** for Rectangle finds `rectangle` as
+      the only match (*installs Rectangle.app, names com.knollsoft.rectangle, same name*);
+      typing `chrome` lists `google-chrome` first; **Watch this** writes `updates: cask:
+      rectangle` and asks at once. The first search fetched the catalogue (7,963 entries,
+      20 MB, about 2 s) and kept 2.8 MB of it; later searches take a few hundredths of a second.
+- [x] **Read-only against the real projects:** the search finds `rectangle` for
+      `projects/rectangle` and `google-chrome` for `projects/chrome`. The catalogue lists
+      Chrome 159.0.8154.113; the test tenant has 159.0.8154.108.
+- [x] **Zip, real app:** Rectangle 2.0.6 zipped with `ditto`, then `inspect`, `init`, `build`:
+      the app taken out of the built pkg passes `codesign --verify --deep --strict` (team
+      XSYZ3E4B7D). In the page: dropped into the wizard (*Zip archive containing an app*),
+      created, built.
+- [x] Window widths 1440, 1250 and 760, dark and light: the note and the new row are not cut
+      off and nothing overlaps. No errors in the browser's console in any run.
+- [ ] The same in the user's own browser: the note, the row in the Source card, the search
+      dialog, the options in the wizard and in **Update…**.
+- [ ] `projects/rectangle` and `projects/chrome` watched for real (Rectangle: the feed;
+      Chrome: the catalogue, with the enterprise pkg's link in the recipe), and one update
+      found by a check published to the tenant (Chrome 159.0.8154.113 is the candidate).
+- [ ] A feed whose installer is a zip, from a real vendor.
+
 ## If something fails
 Re-run the step with `-v` (CLI) or copy the Activity panel (web UI) and send the full output. The Graph error code and message
 are included in it.

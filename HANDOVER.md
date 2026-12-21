@@ -1,7 +1,7 @@
 # Handover — macpackager
 
-Status after session 8 (2026-12-21; the paragraphs below are of session 6, what sessions 7
-and 8 added is marked as such further down). Read this first, then `PLAN.md`
+Status after session 9 (2026-12-21; the paragraphs below are of session 6, what sessions 7
+to 9 added is marked as such further down). Read this first, then `PLAN.md`
 (design and roadmap, web UI in section 5, phase 2 in section 6) and `README.md` (setup and usage).
 
 Session 1 built the engine and CLI (phase 1a). Session 2 built the local web UI
@@ -37,7 +37,18 @@ updates approved by hand). Design and decisions: PLAN.md section 6a. It is **mer
 unit tests, in headless Chrome against the pretend Graph, and with one real download
 (TESTING.md section 15). Nothing of it was published to the tenant, and the user has not
 looked at it in their own browser yet.
-**Next: the update tracker, Sparkle feed first (see "Next", item 0), and the remaining tenant checks.**
+Session 9 (2026-12-21, the same day) built that second step and what it needed: the **update
+tracker** (`tracker.py`: the app's own Sparkle feed, or its entry in the Homebrew cask catalogue,
+found by a search; `macpackager check`; in the page a flag in the project list, a note with
+**Get <version>…**, a *New versions* row in the Source card, a search dialog) and **`.zip`
+installers**. It is **committed and merged into `main`** at the user's request, and **not
+pushed** (they asked for commit and merge; see "Start of the next session").
+Confirmed by unit tests, in headless Chrome against the pretend Graph, and read-only against the
+real sources (Rectangle's feed, formulae.brew.sh): TESTING.md section 16. Nothing was published
+to the tenant, no project in `projects/` was changed, and the user has not looked at it in
+their own browser yet.
+**Next: the user's look at session 9, their own projects watched for real (see "Next", item 0),
+and the remaining tenant checks.**
 
 ## What this is
 
@@ -135,7 +146,18 @@ the time and asked Claude to).
   script, an empty `/assign` removes all assignments, and an app without a package refuses
   both. Details in TESTING.md section 13.
 
+- Session 9, **update tracker and zip**: with the real feed, a scratch project made from the
+  Rectangle 2.0.5 dmg went from *2.0.6 available* through **Get 2.0.6…**, the comparison and two
+  publishes (pretend Graph) to *up to date*, on the command line and in headless Chrome. The
+  real catalogue was searched for Rectangle and Chrome (also read-only for `projects/rectangle`
+  and `projects/chrome`: both found as the top match). A zip of the real Rectangle app built
+  into a pkg whose app still passes `codesign --verify --deep --strict`.
+  **Found on the way: the catalogue lists Chrome 159.0.8154.113, the test tenant has
+  159.0.8154.108**, so a watched Chrome project shows an update at once.
+
 Not yet verified:
+- Session 9: an update found by a check, published to the real tenant; a real feed whose
+  installer is a zip; Chrome through the catalogue with the enterprise pkg's link in the recipe.
 - Session 6 against the real tenant: a preview that has something to show (a changed
   description, an assignment filter), and a publish from this tool that actually removes a
   script or the last assignment (the probe sent the same requests by hand). Whether
@@ -186,7 +208,7 @@ Plan, decisions and milestones: `PLAN.md` section 5.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 222 tests, ~25 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 273 tests, ~45 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -194,15 +216,16 @@ uv run macpackager ui
 
 | File | Role |
 |---|---|
-| `macpackager/sources.py` | Opens a dmg (mounts it), app or pkg (`pkgutil --expand`); reads bundle id/version from Info.plist or PackageInfo; extracts the icon; `describe_contents()` (what the installer puts on the Mac, for the payload tree); `read_signer()` (who signed the app or pkg: name and team id, `signer` in the contents) |
-| `macpackager/download.py` | An installer from a link: `check_url` (https only), `fetch` (download into a folder, redirects checked one by one, name and type from the server or the file's own bytes, sha256) → `Download`/`record()`, `probe` (what the link serves now, no download), `unchanged` (against the record of the last download) |
+| `macpackager/sources.py` | Opens a dmg (mounts it), app, pkg (`pkgutil --expand`) or zip (`_check_zip`, `unpack_zip` with ditto, `_find_installer_in_folder`); reads bundle id/version from Info.plist or PackageInfo; extracts the icon; `describe_contents()` (what the installer puts on the Mac, for the payload tree); `read_signer()` (who signed the app or pkg: name and team id, `signer` in the contents); `read_feed_url()` (the app's Sparkle feed, `SUFeedURL`, `feed` in the contents) |
+| `macpackager/download.py` | An installer from a link: `check_url` (https only), `fetch` (download into a folder, redirects checked one by one, name and type from the server or the file's own bytes, sha256) → `Download`/`record()`, `probe` (what the link serves now, no download), `unchanged` (against the record of the last download); `.zip` is accepted like `.dmg` and `.pkg`; `_open(headers=)` for a conditional request |
+| `macpackager/tracker.py` | Watching for new versions: `fetch_feed`/`parse_appcast`/`newest` (a Sparkle feed → `Found`), `parse_cask`/`fetch_cask` (one entry of the Homebrew cask catalogue), `load_catalogue` (the whole catalogue, slimmed, kept in `~/.config/macpackager/cache/casks.json`, at most once a day, ETag) + `search_terms`/`search_casks` (find the app's entry), `check(project)` (ask the recipe's source, keep the answer in the state file; never raises for a source that can't be read), `due`, `status(project)` (that answer against what the project has now: unchecked / error / available / staged / current / unknown, `get_url`, notes), `summary` (one line for the CLI) |
 | `macpackager/builder.py` | Staging root, extra files, pkg scripts, `pkgbuild` (non-relocatable, root:wheel) → `productbuild`; passthrough; strips quarantine; checks the signing identity |
-| `macpackager/project.py` | `recipe.yaml` model and validation |
+| `macpackager/project.py` | `recipe.yaml` model and validation; `updates:` → `Project.updates` (`UpdateSource(kind, ref)`: `sparkle` + feed address, or `cask` + token; one source at a time) |
 | `macpackager/config.py` | Global config (signing, `identifier_prefix`, `intune`); signing precedence (CLI > recipe > global default); `resolve_intune()` (environment > file); `resolve_projects_dir()` (flag > environment > file > `./projects`) |
 | `macpackager/scaffold.py` | New projects: `inspect_installer` (detect + suggest), `create_project` (commented template, YAML-safe), `suggested_prefix` |
-| `macpackager/state.py` | `<project>/.macpackager-state.json`: fingerprint of the package inputs, used to skip unchanged uploads; `save_contents`/`load_contents` (installer contents, tied to the installer file's name, size and mtime); `save_import`/`import_warnings` (a project made from an app in Intune); `upload_entry`/`history_with`/`upload_history` (every upload: version, content version, pkg, sha256, detection info); `bundle_id` of the package in Intune; `signer` of the installer it was built from; `save_download`/`load_download` (the record of the installer's last download) |
+| `macpackager/state.py` | `<project>/.macpackager-state.json`: fingerprint of the package inputs, used to skip unchanged uploads; `save_contents`/`load_contents` (installer contents, tied to the installer file's name, size and mtime); `save_import`/`import_warnings` (a project made from an app in Intune); `upload_entry`/`history_with`/`upload_history` (every upload: version, content version, pkg, sha256, detection info); `bundle_id` of the package in Intune; `signer` of the installer it was built from; `save_download`/`load_download` (the record of the installer's last download); `save_update_check`/`load_update_check` (the answer of the last update check); every change goes through one lock and replaces the file in one step (`_LOCK`, `_write`) |
 | `macpackager/plan.py` | The publish preview: `publish_plan(project, graph)` → `PublishPlan` (create / upload / metadata and why, `metadata_changes`, `assignment_changes`, errors, warnings), `render()` for the CLI. Reads only. Mirrors `workflow.publish_project` |
-| `macpackager/update.py` | Update…: `compare_versions`, `check_update` (a new installer against the package in Intune → `UpdateCheck` with warnings), `apply_update` (the installer into `source/` or by reference, `source:`/`version:`/`download: url:` in the recipe, contents cache, download record, optional removal of the old installer); the check also compares the signer and, for a download, the checksum with the last one |
+| `macpackager/update.py` | Update…: `compare_versions`, `check_update` (a new installer against the package in Intune → `UpdateCheck` with warnings), `apply_update` (the installer into `source/` or by reference, `source:`/`version:`/`download: url:` in the recipe, contents cache, download record, optional removal of the old installer); the check also compares the signer and, for a download, the checksum with the last one and with the one the catalogue lists; `current_package` (what a new version is compared with: Intune, else the installer), `found_by_check` (is this download the link an update check found?), `feed`/`feed_watched` in the comparison, `apply_update(watch_feed=)` |
 | `macpackager/importer.py` | Import from Intune: `load_app`/`read_app` (Graph app → `AppSnapshot`: what a recipe holds, and `warnings` for what it can't), `parse_assignment` (one Graph assignment in recipe terms; also used by the preview), `suggest`, `create_project` (recipe linked to the app, Intune scripts, icon, state) |
 | `macpackager/progress.py` | Progress bar pinned below the logs (`echo()`, `BarAwareHandler`) |
 | `macpackager/intune/auth.py` | MSAL `TokenProvider`: browser (loopback) or device code sign-in, both cancellable; client credentials; `from_config()` |
@@ -211,19 +234,19 @@ uv run macpackager ui
 | `macpackager/intune/encrypt.py` | Intune encryption, ProfileVersion1 |
 | `macpackager/events.py` | `Reporter`: log lines, warnings (`warn`), byte progress tasks, stages. `CliReporter` (terminal bars), `EventReporter` (structured events for SSE) |
 | `macpackager/workflow.py` | `build_project()`, `publish_project()`: group check → fingerprint check → build → publish → state → appId write-back; `uploaded_before()`, `missing_installer()`. Used by CLI and web |
-| `macpackager/recipe_io.py` | Writes `recipe.yaml` with ruamel round-trip (comments kept), validates before replacing; `save_recipe`, `render_recipe`, `set_app_id` |
+| `macpackager/recipe_io.py` | Writes `recipe.yaml` with ruamel round-trip (comments kept), validates before replacing; `save_recipe`, `render_recipe`, `set_app_id`, `set_update_source` |
 | `macpackager/intune/content.py` | Platform-neutral: content version + encrypt + blob upload + commit, `assign`, `search_groups`, `group_names`, `portal_url` |
 | `macpackager/intune/macos.py` | `macOSPkgApp`: metadata/detection bodies, `publish()`, `update_metadata()`, `list_pkg_apps()`, `get_app()` (one app with its assignments; `AppUnavailable` if the id names no macOS PKG app), `find_app()` (id or unique name) |
-| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish` (`--dry-run`: the preview as text), `update`, `upload`, `apps`, `import`, `groups`, `ui`, `config show|signing|prefix|intune` |
+| `macpackager/cli.py` | `inspect`, `init`, `build`, `publish` (`--dry-run`: the preview as text), `update` (without an installer: what the update source offers, else the recipe's link), `check` (look for new versions, one project or all), `upload`, `apps`, `import`, `groups`, `ui`, `config show|signing|prefix|intune` |
 | `macpackager/web/app.py` | FastAPI app factory + security middleware (Host check, per-launch token → cookie, CSRF header) |
 | `macpackager/web/jobs.py` | `JobManager`: one worker thread, per-job event buffer, `macpackager` log capture |
 | `macpackager/web/auth.py` | `AuthService`: silent tokens for API calls, interactive sign-in only inside jobs (`browser_signin` / `device_code` / `signin_end` events), `cancel_signin()`, `reset()` when the Intune settings change |
-| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=`; M4: `POST /incoming` (upload without project), `POST /inspect` (job), `GET /incoming/{id}/icon`, `POST /projects` (create); M5: `installer` in the detail, `POST /projects/{n}/inspect` (job), status `nosource`, `warnings` in the dry run; phase 2: `GET /apps` (tenant's PKG apps with the linked project), `GET /apps/{id}` (import preview), `POST /import`, `import_warnings` in the detail; session 6: `GET /projects/{n}/plan` (the publish preview), `POST /projects/{n}/update` (`?dry_run=true` → the comparison), `uploads` in the detail; session 8: `POST /inspect` with `url` (download into `.incoming/<id>/`, then inspect, one job), `download` in the detail and in the comparison, `signer` in `installer` |
+| `macpackager/web/api_macos.py` | `/api/macos/projects` list/detail/icon/scripts, `build` + `publish` jobs (one per project), `/projects/{n}/intune` live app state, `/apps`; M3: `PUT /projects/{n}` (`?dry_run=true` → diffs + validation; scripts saved with the recipe, rolled back on error; `expected_sha` guards hand edits), `upload?kind=file|script|icon|source`, `file?rel=`, `raw?rel=`; M4: `POST /incoming` (upload without project), `POST /inspect` (job), `GET /incoming/{id}/icon`, `POST /projects` (create); M5: `installer` in the detail, `POST /projects/{n}/inspect` (job), status `nosource`, `warnings` in the dry run; phase 2: `GET /apps` (tenant's PKG apps with the linked project), `GET /apps/{id}` (import preview), `POST /import`, `import_warnings` in the detail; session 6: `GET /projects/{n}/plan` (the publish preview), `POST /projects/{n}/update` (`?dry_run=true` → the comparison), `uploads` in the detail; session 8: `POST /inspect` with `url` (download into `.incoming/<id>/`, then inspect, one job), `download` in the detail and in the comparison, `signer` in `installer`; session 9: `update` in the list and `updates` in the detail (`tracker.status`), `POST /updates/check` (every project that is due; `?force=true`), `POST /projects/{n}/check`, `PUT /projects/{n}/updates` (`sparkle` or `cask`, or neither: stop), `GET /projects/{n}/casks?q=` (the catalogue search), `feed` in the inspection and `feed`/`feed_looked` in `installer`, `watch_feed` in `POST /projects` and `POST …/update`, `keeps_link` in the comparison, `.zip` in uploads |
 | `macpackager/web/api_common.py` | `/api/info`, `/api/auth/*`, `/api/groups`, `/api/groups/check`, `/api/jobs` (+ SSE), `/api/settings`, `/api/fs/browse` |
 | `macpackager/web/server.py` | `macpackager ui`: binds 127.0.0.1, prints/opens the tokenised URL |
-| `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell; conn/auth/console/toast/picker/settings stores), `platform/macos.js` (list, detail, edit mode, payload tree, group check, wizard, import view, publish preview, update flow), `platform/macos-recipe.js` (pure: draft ↔ recipe conversion, payload tree model), `api.js` (fetch + SSE + XHR upload, `api.hooks`), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
+| `macpackager/web/static/` | `index.html` (Alpine templates), `app.js` (shell; conn/auth/console/toast/picker/settings stores), `platform/macos.js` (list, detail, edit mode, payload tree, group check, wizard, import view, publish preview, update flow, new versions and the catalogue search), `platform/macos-recipe.js` (pure: draft ↔ recipe conversion, payload tree model), `api.js` (fetch + SSE + XHR upload, `api.hooks`), `app.css`, `vendor/` (Alpine 3.14.9, provenance in its README) |
 | `tests/browser/` | Not unit tests: `cdp.py` (headless Chrome driver) and `serve_fake.py` (UI server with pretend sign-in and Graph, including three apps to import; it keeps what a publish sends) for clicking through the page; README there |
-| `tests/` | `test_core` (real builds, installer contents), `test_signing`, `test_publish` (fake Graph, workflow, group check, Graph client retries, missing installer), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE, save/upload), `test_scaffold` (suggestions, templating, CLI init), `test_import` (Graph app → project, the round trip back to Graph, publish of an imported project, CLI, API), `test_plan` (the preview against a pretend Intune, and that preview and publish agree), `test_update` (version comparison, a new installer by reference/copy/move, API with real pkgs, CLI), `test_download` (links, downloads from a web server on this Mac, the signer, a link through recipe, state, Update…, API and CLI), `test_web_js` (jsc: draft↔recipe round trip, payload tree, the macOS view and the stores on a fake network, Alpine expression + JS syntax, balanced tags) |
+| `tests/` | `test_core` (real builds, installer contents), `test_signing`, `test_publish` (fake Graph, workflow, group check, Graph client retries, missing installer), `test_recipe_io`, `test_events` (reporter, auth), `test_web` (API, security, jobs/SSE, save/upload), `test_scaffold` (suggestions, templating, CLI init), `test_import` (Graph app → project, the round trip back to Graph, publish of an imported project, CLI, API), `test_plan` (the preview against a pretend Intune, and that preview and publish agree), `test_update` (version comparison, a new installer by reference/copy/move, API with real pkgs, CLI), `test_download` (links, downloads from a web server on this Mac, the signer, a link through recipe, state, Update…, API and CLI), `test_tracker` (a feed and a catalogue served from this Mac: reading them, the recipe block, what an answer means as the project changes, the catalogue copy and the search, CLI and API), `test_zip` (what a zip may hold, what is refused, a build from a zip, links, API), `test_web_js` (jsc: draft↔recipe round trip, payload tree, the macOS view and the stores on a fake network, Alpine expression + JS syntax, balanced tags) |
 
 **The engine is UI-agnostic on purpose.** All logic lives in the modules above. The
 CLI is a thin layer, and the web UI should be one too: call `load_project`, `build`,
@@ -346,6 +369,41 @@ logic in the API layer.
   installer. No record (uploads before session 8, an import): nothing is said.
   `read_signer` only reads; `None` means unsigned, ad hoc, or unknown.
 - **`describe_contents` now has a `signer` key.** Two tests compare the whole dict.
+- **A check never changes the recipe and never publishes** (user, 2026-12-21). `tracker.check`
+  writes one key of the state file (`update_check`) and nothing else; what it found goes through
+  Update… and the publish preview. Don't add a path that takes an update without the comparison.
+- **The answer of a check is read against the project as it is now** (`tracker.status`), not
+  against what it was at the check: the record holds what the source offered, the state is
+  worked out on every read. *staged* (the newer version is the project's installer, not
+  published) must not show the note or the flag again.
+- **A record belongs to the source it was asked of** (`kind` + `ref`): after the recipe names
+  another one, the old answer is not shown. A failed check keeps the version found before and
+  says that it is from before (`error` next to `found`).
+- **A link found by a check is not the recipe's link** (`update.found_by_check`): it is good for
+  one version. It is recorded with the download (state), but `download: url:` stays what the
+  user gave. Before this, **Get** wrote a versioned link into the recipe, which **Update…** then
+  offered again for the next version.
+- **For the catalogue, the recipe's own download link wins** (`status.get_url`, `get_from:
+  recipe`): the catalogue's link is a volunteer's pointer (often the consumer dmg, or the Apple
+  silicon build), the recipe's is the user's choice. The catalogue's checksum is only compared
+  when its own link was fetched.
+- **The catalogue's main link is the Apple silicon installer**; the Intel one is under
+  `variations` (keys without `arm64_`). Seen in the real catalogue for about 1,600 entries
+  (Slack, Zoom). Only pointed out in a note, not handled.
+- **Feed and catalogue texts are untrusted**: a feed that defines XML entities is refused, sizes
+  are capped (`FEED_MAX`, `CATALOGUE_MAX`), links from them pass `check_url` (https) before they
+  are kept or shown as a link, and the page writes them with `x-text` only.
+- **The page asks the server to look, the server decides what is due** (`tracker.due`, four
+  hours): `checkUpdates()` runs on load and on focus (at most every 30 minutes),
+  `recheckUpdates()` after a new project, a save or an update. A failed look is silent.
+- **State files are written by more than one thread now** (a publish job, a check in the
+  background): every change takes `state._LOCK` and replaces the file in one step. A new writer
+  has to do the same, or a check can put back what a publish just changed.
+- **A zip is checked before it is unpacked** (`sources._check_zip`: entry names, password, size)
+  and unpacked with `ditto -x -k`, never with Python's zipfile: an app needs its symlinks,
+  executable bits and extended attributes, or its code signature breaks.
+- **`describe_contents` now has a `feed` key** (next to `signer`); contents kept before session 9
+  don't, which is what `feed_looked` in the API tells apart from "looked, none".
 - **Progress output:** while a bar is active, all output must go through
   `progress.echo()`. The UI will need the same events, for example streamed as
   server-sent events.
@@ -384,13 +442,18 @@ logic in the API layer.
 
 ## Start of the next session
 
-1. Sessions 1–6 are on `main`, pushed to `origin`. Each piece of work used a short-lived
+0. **Session 9 is on `main`, merged from `feature/update-tracker`, and was not pushed** when the
+   session ended (the user asked for commit and merge): check `git status -sb` and
+   `git log origin/main..main`, and push when the user says so. The local branch
+   `feature/update-tracker` is fully merged and can be deleted.
+1. Sessions 1–8 are on `main`, pushed to `origin`. Each piece of work used a short-lived
    feature branch, merged into `main` and pushed at the user's request (session 6: two
    branches, both merged the same day). Check `git status` and `git log main..` first. The
    local branches `feature/web-ui`, `feature/m5-polish`, `feature/import-from-intune`,
    `feature/phase2-update`, `feature/publish-removes` and `feature/cli-confirm-removal`
    (session 7) and `feature/download-source` (session 8) are fully merged and can be deleted.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (222 tests, ~25 s).
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (273 tests, ~45 s; the
+   `HTTP Request:` lines in between are httpx's log, not failures).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
    (`web/api_common.py`) and `EXPECTED_API_VERSION` (`web/static/app.js`) together when
@@ -519,6 +582,23 @@ FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholde
     (`python -m http.server` in a folder with the two Rectangle dmgs): http is accepted from
     127.0.0.1 only, which is what makes that possible.
 
+- **New versions and zip (session 9, API_VERSION 12):**
+  - *List.* `p.update` (state, version) → the line `↑ 2.0.7 available` under the project's name.
+  - *Note.* `trackAvailable` (only for state *available*): what was found, where, the notes, and
+    **Get <version>…** = `startUpdate(get_url)`, which opens Update… and starts the download
+    at once. Plain **Update…** has the found link in the field instead of the recipe's.
+  - *Source card.* The row *New versions*: watched (`trackLine`, **Check now**, **Stop
+    watching**) or not (`feedHint`: **Watch it** for a feed the installer names, **Look for the
+    app's update feed** when the kept contents predate session 9, **Search the catalogue…**).
+  - *Catalogue search.* `caskSearch` state and a modal: the server's matches for the app, a
+    field that narrows them (`caskSearchInput`, debounced), **Watch this** (`pickCask`).
+  - *Wizard and Update….* **Watch for new versions** (ticked when the installer names a feed);
+    in Update… ticked only when the recipe watches nothing (`updateFeedOffer`).
+  - *Edit, Source tab.* The field *Update feed* (`draft.updates_sparkle`); a recipe watched
+    through the catalogue keeps its `cask:` unless a feed is entered.
+  - *Tried in headless Chrome* at 1440, 1250 and 760 px, dark and light, with the real feed and
+    the real catalogue (TESTING.md section 16).
+
 Found in the user's Chrome (session 7, 2026-12-21), fixed:
 - In a window of about 1190 to 1320px the two cards of the import preview (also the wizard's,
   Update…'s and the payload editor's) did not fit between the project list and Activity: the
@@ -548,57 +628,31 @@ Alpine pitfalls hit in this session (keep in mind):
 
 ## Next
 
-0. **The update tracker** (PLAN.md section 6a, step 2), the second half of what the user asked
-   for in session 8. Everything it needs to hand over to exists: a found update is a link,
-   and a link goes through Update… (`flowUrl`, `POST /inspect` with `url`) or
-   `macpackager update <project> <link>` into the publish preview.
-   - **Decided (user, 2026-12-21):** checks run automatically; **every update is approved by
-     hand**. A check never changes the recipe and never publishes.
-   - **Decided (user, 2026-12-21): the sources.** The **Sparkle feed** where the app has one
-     ("definitely interesting, since it is the vendor's feed"), the **Homebrew cask
-     catalogue** for the rest. Build Sparkle first. The recipe's own "latest" link
-     (`download.probe`/`unchanged`) is a third signal that already exists.
-   - *Sparkle, as read on 2026-12-21:* the feed's address is `SUFeedURL` in the app's
-     Info.plist (Rectangle: `https://rectangleapp.com/downloads/updates.xml`), so
-     `sources.read_app`/the inspection can find it and the wizard can offer it; nobody has to
-     type it. Rectangle's feed has ten `<item>`s, newest first in this one (don't rely on the
-     order: compare versions); each has `sparkle:shortVersionString` (2.0.6), an
-     `<enclosure url=…>` (`https://download.rectangleapp.com/Rectangle2.0.6.dmg`) and
-     `sparkle:edSignature`. Not looked at: `sparkle:version` (the build number) against
-     `CFBundleVersion`, `sparkle:minimumSystemVersion`, release notes (Rectangle's items have
-     no `releaseNotesLink`; the notes may be in `<description>`), feeds with channels or
-     deltas, and whether the enclosure is the same file as the GitHub release the cask names
-     (session 8 downloaded the GitHub one). The EdDSA signature could be checked against
-     `SUPublicEDKey` in the Info.plist of the installed version; not required for a first
-     version, the signer comparison (team id) is there. Chrome has no Sparkle feed.
-   - *Homebrew cask catalogue, as read on 2026-12-21:* `GET
-     https://formulae.brew.sh/api/cask/<token>.json` → `version`, `url`, `sha256` (or
-     `"no_check"`), `homepage`, `ruby_source_path`. A community list
-     (github.com/Homebrew/homebrew-cask, pull requests), not run by the vendors; it hosts no
-     installers, `url` points at the vendor (Rectangle: its GitHub release, with a checksum;
-     Chrome: the static `dl.google.com/…/googlechrome.dmg`, `no_check`). Where the entry takes
-     its version from is in the cask's `livecheck` block: Rectangle's is its own Sparkle feed,
-     Chrome's is Google's version history API. The token has to be found per app (`rectangle`,
-     `google-chrome`): by hand in the recipe, or by a search of the catalogue's list
-     (`/api/cask.json`, large) for the bundle id or name; undecided. How version bumps are
-     reviewed there was not verified (told to the user as such). When the catalogue gives a
-     sha256, compare it with the download's (`Download.sha256`).
-   - *Shape proposed, not yet agreed in detail:* an `updates:` block in the recipe naming the
-     source (`sparkle: <feed>` / `cask: <token>` / the download link), `macpackager check
-     [project…]`, a check when the page loads and on a button with the answer cached in the
-     state file (time, version found, link), a badge in the project list ("2.0.6 → 2.0.7
-     available") and one click into Update… with the link filled in. Compare with the version
-     **in Intune** (`state.version`), as `check_update` does, with `update.compare_versions`.
-   - *Open, ask when it comes up:* where checks run while the page is closed (a launchd job
-     calling `macpackager check`, or the hosted version) and whether a found update is
-     announced anywhere but in the page.
-   - Requests to feeds and the catalogue carry nothing of the user: a generic User-Agent
-     (`download.USER_AGENT`), https only (`download.check_url`), redirects by hand
-     (`download._open`). Reuse those.
-   - `.zip` installers: later (user, 2026-12-21). A Sparkle enclosure is often a zip, so this
-     may move up: Rectangle's is a dmg, others' are not.
-   Also left of session 8: the user's own look at the link field and the signer rows, and
-   the two open boxes in TESTING.md section 15.
+0. **Session 9 with the user.** Built on their answers of 2026-12-21: the feed is found in the
+   app and offered, not searched for; the catalogue is searched and the user picks the entry;
+   checks run while the page is open, until there is a hosted version; zip is in.
+   - Their own look at it (TESTING.md section 16, the open boxes): the note, the *New versions*
+     row, the search dialog, the options in the wizard and in Update….
+   - Their projects watched for real. `projects/rectangle`: **Look for the app's update feed**,
+     then **Watch it** (up to date at 2.0.6 as of 2026-12-21). `projects/chrome`: **Search the
+     catalogue…** finds `google-chrome`; the catalogue's link is the consumer dmg, the project
+     uses the enterprise pkg, so the pkg's link belongs into the recipe first (Update… with the
+     link, or `download: url:` by hand), then **Get** fetches the pkg. Chrome 159.0.8154.113
+     against 159.0.8154.108 in the tenant is a real update to try it with; ask before
+     publishing.
+   - Push `main` when the user says so (session 9 is merged, not pushed).
+   - Also still left of session 8: the user's own look at the link field and the signer rows,
+     and the two open boxes in TESTING.md section 15.
+   - *Open, ask when it comes up:* checks while the page is closed (a launchd job calling
+     `macpackager check`) and a notification outside the page: the user said "while the page is
+     open for now, until the hosted version". Whether a found update may ever be published
+     without the click (so far: never).
+   - *Not built, candidates:* the feed's EdDSA signature checked against `SUPublicEDKey` of the
+     version in the project (`Found.signature` is kept for it); a catalogue search on the
+     command line (a recipe can name `updates: cask: <token>` by hand); the catalogue offered
+     in the wizard (today: in the Source card, once the project exists); a choice between the
+     Apple silicon and the Intel installer of a catalogue entry; "skip this version"; release
+     notes shown in the page (the feed's `<description>` is HTML and is not read).
 1. Let the user look at M5, Import from Intune and session 6 once: the payload tree, the
    toasts at the top, the import view, the publish preview and the Update… screen are matters
    of taste as much as of function. One thing seen in session 6: two stacked toasts reach
@@ -671,6 +725,17 @@ Loose ends:
   does, with `probe`); that belongs to the tracker. A failed download is reported twice in
   the page (in the wizard and as a toast), like a failed inspection. A link with a token in
   its query string is saved in the recipe as given.
+- Update tracker: a feed entry without `sparkle:shortVersionString` is compared by its
+  `sparkle:version`, which for some apps is a build count and not the version people see (then
+  the answer is "unknown" or wrong; the user sees both numbers). A beta that a vendor puts on
+  the feed's default channel is offered like any version. Feeds that set `SUFeedURL` while the
+  app runs, and apps inside a pkg, are not found (the catalogue is for those). Catalogue
+  entries with `version: latest` can't be watched. The search needs the app's file name or
+  bundle id to be sure; for a project without them (an import without installer and without an
+  upload on record) it goes by the name alone. The catalogue copy is per Mac
+  (`~/.config/macpackager/cache/`), not in the projects folder.
+- Zip: a zip inside a zip is not opened; `.tar.gz`, `.7z` and the like are refused. The archive
+  is unpacked again for every inspection and build (seconds for an app of some hundred MB).
 - Upload history: capped at 50 entries; projects imported or published before session 6 start
   with an empty list. `dist/` is never cleaned up.
 - Import: the same installer that is already in Intune, put into an imported project, is
@@ -702,5 +767,5 @@ Loose ends:
 
 ## Later (phase 2+)
 
-The update tracker and `.zip` installers (PLAN.md section 6a); rollback to an earlier upload (to be decided, see "Next"); notarisation; shellcheck and script templates; categories;
+Checks while the page is closed and the feed's signature (see "Next", item 0); rollback to an earlier upload (to be decided, see "Next"); notarisation; shellcheck and script templates; categories;
 batch "update all"; Windows. See `PLAN.md` sections 6 and 7.
