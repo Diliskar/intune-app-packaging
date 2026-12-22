@@ -35,7 +35,7 @@ const fmt = {
 };
 
 // Must match API_VERSION in web/api_common.py (see there).
-const EXPECTED_API_VERSION = 12;
+const EXPECTED_API_VERSION = 13;
 
 // Tiny event bus so platform modules can react to finished jobs / sign-in changes.
 const bus = new EventTarget();

@@ -203,6 +203,8 @@
                     <dt>Minimum macOS</dt><dd x-text="importer.app.minimumOS"></dd>
                     <dt>Description</dt><dd class="wrap import-description" x-text="importer.app.description || '—'"></dd>
                     <dt>Scripts, icon</dt><dd x-text="importExtras"></dd>
+                    <dt x-show="importer.app.scope_tags.length > 0">Scope tags</dt>
+                    <dd x-show="importer.app.scope_tags.length > 0" x-text="importer.app.scope_tags.map((t) => tagLabel(t)).join(', ')"></dd>
                     <dt>Assignments</dt>
                     <dd>
                       <span class="muted" x-show="importer.app.assignments.length === 0">none</span>
@@ -508,6 +510,9 @@
                 <p class="muted small status-msg" x-text="detail.message"></p>
               </div>
               <div class="actions" x-show="!editing">
+                <button class="danger" x-show="detail.app_id" @click="askDelete()"
+                        :disabled="busy || !!detail.error || deletePreparing === true || !$store.auth.signedIn"
+                        :title="$store.auth.signedIn ? 'Delete the app from Intune; the project is kept' : 'Sign in to delete the app from Intune'">Delete…</button>
                 <button :disabled="!canEdit" @click="startEdit()" :title="detail.error ? 'Fix the recipe here' : ''">Edit</button>
                 <button x-show="detail.app_id" :disabled="busy || !!detail.error" @click="startUpdate()"
                         title="A new version of the installer for this app: compare it, then publish it">Update…</button>
@@ -769,6 +774,19 @@
                       <button type="button" class="small" @click="chooseIcon()">Choose…</button>
                       <button type="button" class="small" x-show="draft.intune.icon" @click="draft.intune.icon = ''">Use app icon</button>
                     </div></div>
+                  <div class="field"><span>Scope tags <span class="muted small">(optional)</span></span>
+                    <div class="row">
+                      <template x-for="t in draft.intune.scopeTags" :key="t">
+                        <span class="pill"><span x-text="tagLabel(t)"></span><button type="button" class="link" @click="removeTag(t)"
+                              :aria-label="'Remove scope tag ' + tagLabel(t)">×</button></span>
+                      </template>
+                      <input type="text" x-model="tagInput" list="scope-tags" aria-label="Add a scope tag" @change="addTag()"
+                             @keydown.enter.prevent="addTag()" :placeholder="scopeTags.tags.length > 0 ? 'Pick or type a scope tag' : 'Scope tag id'">
+                      <button type="button" class="small" @click="addTag()">Add</button>
+                    </div>
+                    <datalist id="scope-tags"><template x-for="t in scopeTags.tags" :key="t.id"><option :value="t.displayName"></option></template></datalist>
+                    <small>Which admins see the app in Intune. Without any here, a new app gets Intune's default and an existing app keeps the tags it has.</small>
+                    <small x-show="scopeTags.error">Names can't be shown: <span x-text="scopeTags.error"></span>. A tag's id works without it.</small></div>
                   <details class="more" :open="!!(draft.intune.developer || draft.intune.owner || draft.intune.notes || draft.intune.informationUrl || draft.intune.privacyUrl)">
                     <summary>More details</summary>
                     <div class="field-row">
@@ -965,6 +983,7 @@
                   <dt>Description</dt><dd class="wrap" x-text="intuneCfg.description || '—'"></dd>
                   <dt>Minimum macOS</dt><dd x-text="intuneCfg.minimumOS || '13.0'"></dd>
                   <dt>Version detection</dt><dd x-text="intuneCfg.ignoreVersionDetection ? 'ignored (any version counts as installed)' : 'on'"></dd>
+                  <dt x-show="recipeTags">Scope tags</dt><dd x-show="recipeTags" class="wrap" x-text="recipeTags"></dd>
                   <template x-for="k in ['developer', 'owner', 'notes', 'informationUrl', 'privacyUrl']" :key="k">
                     <div class="dl-row" x-show="intuneCfg[k]"><dt x-text="k"></dt><dd class="wrap" x-text="intuneCfg[k]"></dd></div>
                   </template>
@@ -978,6 +997,7 @@
                       <dt>Version</dt><dd x-text="intune.primaryBundleVersion || '—'"></dd>
                       <dt>State</dt><dd x-text="intune.publishingState || '—'"></dd>
                       <dt>Package</dt><dd class="mono small" x-text="intune.fileName || '—'"></dd>
+                      <dt>Scope tags</dt><dd class="wrap" x-text="liveTags || '—'"></dd>
                       <dt>Modified</dt><dd x-text="fmt.date(intune.lastModifiedDateTime)"></dd>
                     </dl>
                   </template>
@@ -1133,6 +1153,9 @@
                     </template>
                   </dd>
                   <dt>Why</dt><dd x-text="planView.reason"></dd>
+                  <template x-if="planView.action === 'create' && planView.scope_tags">
+                    <div class="dl-row"><dt>Scope tags</dt><dd x-text="planView.scope_tags"></dd></div>
+                  </template>
                 </dl>
               </section>
 
@@ -1198,6 +1221,32 @@
             <span class="muted small plan-foot-note">Nothing has been changed yet.</span>
             <button @click="planView = null">Cancel</button>
             <button class="primary" :disabled="!planView || planView.errors.length > 0" @click="confirmPublish()" x-text="planButton"></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- delete the app from Intune -->
+      <div class="modal" x-show="deleteView" x-transition.opacity @keydown.escape.window="deleteView = null" @click.self="deleteView = null">
+        <div class="modal-box delete-box">
+          <div class="modal-head"><strong x-text="'Delete ' + (deleteView?.name || '') + ' from Intune?'"></strong></div>
+          <template x-if="deleteView">
+            <div class="review-body">
+              <dl>
+                <dt>App</dt><dd x-text="[deleteView.name, deleteView.app?.primaryBundleVersion].filter(Boolean).join(' ')"></dd>
+                <dt>App id</dt><dd class="mono small wrap" x-text="deleteView.app_id"></dd>
+              </dl>
+              <p class="note small" x-show="deleteView.gone">Intune has no app with this id in the tenant you are signed in to. Going on only
+                removes the link from the project.</p>
+              <p class="note warn-note small" x-show="!deleteView.gone">The app, its uploaded packages and its assignments are deleted. This can't be undone.
+                <strong x-show="deleteView.app?.isAssigned">It is assigned to groups at the moment.</strong>
+                It is not uninstalled from Macs that already have it.</p>
+              <p class="small">The project, its files and its recipe are kept. Only the link to the app is removed, so Publish would create a new app.
+                <span x-show="detail?.source?.exists === false">The installer is not on this Mac: it is needed before the project can be published again.</span></p>
+            </div>
+          </template>
+          <div class="modal-foot">
+            <button @click="deleteView = null">Cancel</button>
+            <button class="danger solid" @click="confirmDelete()" x-text="deleteView?.gone ? 'Remove the link' : 'Delete from Intune'"></button>
           </div>
         </div>
       </div>

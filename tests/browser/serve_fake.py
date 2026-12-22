@@ -10,6 +10,7 @@ usage: serve_fake.py <projects dir> <port> <token>      (run with HOME set to a 
   assignments, one of them with a filter), Slack (bare) and Zoom (never uploaded). What a
   publish sends is kept for as long as the server runs, so the Publish preview has something
   to compare with. An app id that starts with "dead" is an app that was deleted in Intune.
+- Scope tags: Default, Berlin, Zürich; NO_TAGS=1 refuses to list them, as without the permission.
 - SLOW=<seconds> per uploaded block (to catch a publish in the act), SOURCE=config to make
   the projects folder follow Settings.
 """
@@ -54,11 +55,11 @@ def _app(n, name, publisher, bundle, version, **over):
             "committedContentVersion": "3", "publishingState": "published", "ignoreVersionDetection": False,
             "lastModifiedDateTime": "2026-12-18T09:30:00Z", "isAssigned": True, "largeIcon": None,
             "preInstallScript": None, "postInstallScript": None, "informationUrl": None, "privacyInformationUrl": None,
-            "owner": "", "developer": "", "notes": "",
+            "roleScopeTagIds": ["0"], "owner": "", "developer": "", "notes": "",
             "minimumSupportedOperatingSystem": {"v12_0": False, "v13_0": True, "v14_0": False}, "assignments": [], **over}
 APPS = {a["id"]: a for a in (
     _app("b", "Firefox", "Mozilla", "org.mozilla.firefox", "134.0.2", owner="IT Workplace",
-         informationUrl="https://www.mozilla.org/firefox/",
+         informationUrl="https://www.mozilla.org/firefox/", roleScopeTagIds=["2"],
          largeIcon={"type": "image/png", "value": _b64(_png((230, 96, 0)))},
          preInstallScript={"scriptContent": _b64(b"#!/bin/zsh\npkill -x firefox || true\nexit 0\n")},
          postInstallScript={"scriptContent": _b64(b"#!/bin/zsh\necho installed\nexit 0\n")},
@@ -106,7 +107,7 @@ class Provider:
 
 class Graph:
     token_provider = staticmethod(lambda: "token")
-    committed = False
+    committed, deleted = False, set()
     def _err(self, status):
         return GraphError(SimpleNamespace(status_code=status, json=lambda: {"error": {"code": "Request_ResourceNotFound", "message": "not found"}},
                                           request=SimpleNamespace(method="GET"), url="x", text=""))
@@ -130,7 +131,7 @@ class Graph:
             if gid not in NAMES: raise self._err(404)
             return self._group(NAMES[gid])
         app_id = path.rsplit("/", 1)[-1]
-        if app_id.startswith("dead"): raise self._err(404)          # an app that was deleted in Intune
+        if app_id.startswith("dead") or app_id in Graph.deleted: raise self._err(404)          # an app that was deleted in Intune
         return {k: v for k, v in self._app(app_id).items() if k != "assignments"}
     def _app(self, app_id):
         """The app with that id. One this run does not know (a project from an earlier run) is made up."""
@@ -139,6 +140,9 @@ class Graph:
         return APPS[app_id]
     def get_all(self, path):
         if path.endswith("/assignments"): return list(self._app(path.split("/")[-2])["assignments"])
+        if path.endswith("/roleScopeTags"):
+            if os.environ.get("NO_TAGS"): raise self._err(403)
+            return [{"id": "0", "displayName": "Default"}, {"id": "2", "displayName": "Berlin"}, {"id": "3", "displayName": "Zürich"}]
         time.sleep(float(os.environ.get("SLOW_LIST", "0")))
         return [{**a, "largeIcon": None} for a in APPS.values()]       # as Graph does in a list
     # What a publish sends is kept, so the next preview compares with it.
@@ -158,6 +162,9 @@ class Graph:
                                                    "deviceAndAppManagementAssignmentFilterType": "none"}}
                 for a in body["mobileAppAssignments"]]
         return None
+    def delete(self, path):
+        app_id = path.rsplit("/", 1)[-1]
+        APPS.pop(app_id, None); Graph.deleted.add(app_id)
     def patch(self, path, body):
         self._app(path.rsplit("/", 1)[-1]).update({**body, "lastModifiedDateTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
 

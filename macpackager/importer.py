@@ -62,6 +62,7 @@ class AppSnapshot:
     icon: Optional[bytes] = None
     icon_type: Optional[str] = None               # image/png | image/jpeg
     assignments: List[Assignment] = field(default_factory=list)
+    scope_tags: List[str] = field(default_factory=list)          # ids; empty when it only has the default one
     group_names: Dict[str, str] = field(default_factory=dict)   # group id -> display name, where known
     file_name: str = ""                           # name of the package file in Intune
     bundle_id: str = ""
@@ -191,6 +192,9 @@ def read_app(app: dict, group_names: Optional[Dict[str, str]] = None) -> AppSnap
         else:
             warnings.append(f"the app's icon ({kind or 'unknown type'}) is not a PNG or JPEG and was not taken "
                             "over; it stays as it is in Intune")
+    tags = [str(t) for t in app.get("roleScopeTagIds") or []]
+    if tags != ["0"]:           # "Default" alone is what an app without tags has: nothing to keep
+        snap.scope_tags = tags
     snap.assignments = _assignments(app, names, warnings)
     return snap
 
@@ -286,12 +290,13 @@ def create_project(snap: AppSnapshot, project_dir: Path, *, name: str, identifie
             "notes": snap.notes or None,
             "informationUrl": snap.information_url or None,
             "privacyUrl": snap.privacy_url or None,
+            "scopeTags": snap.scope_tags or None,
         })
         if snap.assignments:
             data["intune"]["assignments"] = [
                 {"intent": a.intent, "group": a.target, **({"exclude": True} if a.exclude else {})}
                 for a in snap.assignments]
-        project = write_text_validated(recipe, _tidy(render_recipe(recipe, data), snap, ["appId", *files]))
+        project = write_text_validated(recipe, _tidy(render_recipe(recipe, data), snap, ["appId", *files, *(["scopeTags"] if snap.scope_tags else [])]))
         written.append(project_dir / STATE_FILE)
         save_import(project, snap.app_id, snap.content_version, snap.version or None, snap.file_name or None,
                     snap.warnings, bundle_id=snap.bundle_id or None)

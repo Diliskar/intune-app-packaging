@@ -48,6 +48,7 @@ class PublishPlan:
     metadata: List[dict] = field(default_factory=list)       # {field, label, change, before, after, note}
     assignment_mode: str = "none"             # new | replace | clear (all removed) | none | unknown
     assignments: List[dict] = field(default_factory=list)    # {change, intent, target, name, exclude, ...}
+    scope_tags: str = ""                      # the recipe's, by name where known; "" = none named
     errors: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
 
@@ -259,10 +260,18 @@ def publish_plan(project: Project, graph=None, sign: Optional[bool] = None,
         errors, warnings = problems(checks)
         plan.errors += errors
         plan.warnings += warnings
+        from .intune.scopetags import check_scope_tags, same_tags
+        tags = check_scope_tags(graph, settings.scope_tags)
+        plan.errors += tags.errors
+        plan.scope_tags = tags.labels(tags.ids)
         if settings.app_id:
             app = _read_live(project, graph, state, plan)
             if app is not None:
                 plan.metadata = metadata_changes(settings, app)
+                have = [str(t) for t in app.get("roleScopeTagIds") or []]
+                if tags.ids and not tags.errors and not same_tags(tags.ids, have):
+                    plan.metadata.append({"field": "roleScopeTagIds", "label": "Scope tags", "change": "changed",
+                                          "before": tags.labels(have or ["0"]), "after": plan.scope_tags, "note": ""})
                 if not plan.version_in_intune:
                     plan.version_in_intune = plan.live["version"]
 
@@ -345,6 +354,8 @@ def render(plan: PublishPlan) -> List[str]:
         lines.append(f"package:       {plan.installer}, version {versions}")
     elif plan.version_in_intune:
         lines.append(f"package:       stays ({plan.version_in_intune})")
+    if plan.action == "create" and plan.scope_tags:
+        lines.append(f"scope tags:    {plan.scope_tags}")
     if plan.app_id and not plan.compared:
         lines.append(f"not compared with Intune: {plan.compare_note}")
     if plan.compared:

@@ -46,7 +46,12 @@ Confirmed by unit tests, in headless Chrome against the pretend Graph, and read-
 real sources (Rectangle's feed, formulae.brew.sh): TESTING.md section 16. Nothing was published
 to the tenant, no project in `projects/` was changed, and the user has not looked at it in
 their own browser yet.
-**Next: the user's look at session 9, their own projects watched for real (see "Next", item 0),
+Session 10 (2026-12-22) built **scope tags in recipes** (`intune.scopeTags`, optional) and
+**Delete…** (a project's app deleted from Intune, the project kept). It is on the branch
+`feature/scope-tags-and-delete`, **not committed, merged or tried on a real app yet**.
+Confirmed by unit tests and in headless Chrome against the pretend Graph; read-only against the
+tenant only for what Graph answers (TESTING.md section 17).
+**Next: the user's look at sessions 9 and 10, their own projects watched for real (see "Next", item 0),
 and the remaining tenant checks.**
 
 ## What this is
@@ -207,7 +212,7 @@ Plan, decisions and milestones: `PLAN.md` section 5.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 273 tests, ~45 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 303 tests, ~60 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -230,6 +235,7 @@ uv run macpackager ui
 | `macpackager/intune/auth.py` | MSAL `TokenProvider`: browser (loopback) or device code sign-in, both cancellable; client credentials; `from_config()` |
 | `macpackager/intune/graph.py` | Graph client (beta): waits out 429/5xx (`max_wait`), repeats GET/PATCH after a network error, `GraphUnavailable` |
 | `macpackager/intune/groups.py` | `check_assignments()`: looks the assignment groups up (exists, unique, users or devices) and judges them; `problems()` |
+| `macpackager/intune/scopetags.py` | `check_scope_tags()`: names to ids, existence; `list_scope_tags`; works with ids alone when the permission to read tags is missing |
 | `macpackager/intune/encrypt.py` | Intune encryption, ProfileVersion1 |
 | `macpackager/events.py` | `Reporter`: log lines, warnings (`warn`), byte progress tasks, stages. `CliReporter` (terminal bars), `EventReporter` (structured events for SSE) |
 | `macpackager/workflow.py` | `build_project()`, `publish_project()`: group check → fingerprint check → build → publish → state → appId write-back; `uploaded_before()`, `missing_installer()`. Used by CLI and web |
@@ -403,6 +409,20 @@ logic in the API layer.
   executable bits and extended attributes, or its code signature breaks.
 - **`describe_contents` now has a `feed` key** (next to `signer`); contents kept before session 9
   don't, which is what `feed_looked` in the API tells apart from "looked, none".
+- **Scope tags are the exception to "a publish also takes away"**: a recipe without `scopeTags`
+  sends none and the app keeps its own. They decide who may see the app, so dropping them
+  silently could hide it from its admins.
+- **`DeviceManagementRBAC.Read.All` is optional and must not go into `auth.DELEGATED_SCOPES`**:
+  asking for a scope nobody consented to would break every existing sign-in. Entra puts all
+  consented scopes of Graph into the token, so granting it (and signing in again) should be
+  enough; that is untried. The test tenant answers 403 without it (2026-12-22).
+- **`roleScopeTagIds` is empty in a list answer**, like `largeIcon`: the test tenant lists `[]`
+  for an app whose single GET says `["0"]`. No tag and `["0"]` (Default) count as the same.
+- **Delete sends the app id the user was shown**; the job refuses when the recipe names another
+  one by then, or when the id is not a macOS PKG app. A 404 counts as deleted (somebody else
+  did it, or the answer to an earlier try got lost) and only unlinks the project. That is also
+  what a sign-in to the wrong tenant looks like, so the dialog says it. `state.forget_app`
+  keeps the upload history, installer contents, download and update check.
 - **Progress output:** while a bar is active, all output must go through
   `progress.echo()`. The UI will need the same events, for example streamed as
   server-sent events.
@@ -448,7 +468,7 @@ logic in the API layer.
    local branches `feature/web-ui`, `feature/m5-polish`, `feature/import-from-intune`,
    `feature/phase2-update`, `feature/publish-removes` and `feature/cli-confirm-removal`
    (session 7) and `feature/download-source` (session 8) are fully merged and can be deleted.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (273 tests, ~45 s; the
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (303 tests, ~60 s; the
    `HTTP Request:` lines in between are httpx's log, not failures).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
@@ -578,7 +598,7 @@ FastAPI, localhost only, single user, macOS | Windows tabs (Windows = placeholde
     (`python -m http.server` in a folder with the two Rectangle dmgs): http is accepted from
     127.0.0.1 only, which is what makes that possible.
 
-- **New versions and zip (session 9, API_VERSION 12):**
+- **New versions and zip (session 9, API_VERSION 12; 13 since session 10):**
   - *List.* `p.update` (state, version) → the line `↑ 2.0.7 available` under the project's name.
   - *Note.* `trackAvailable` (only for state *available*): what was found, where, the notes, and
     **Get <version>…** = `startUpdate(get_url)`, which opens Update… and starts the download
@@ -623,6 +643,11 @@ Alpine pitfalls hit in this session (keep in mind):
   copy), never the plain object you pushed; remove items by id. Not covered by a test.
 
 ## Next
+
+- **Session 10, open:** publish a scope tag and use **Delete…** on a throwaway app in the test
+  tenant (TESTING.md section 17); the permission, if the user wants names. Not built: a delete on
+  the command line, and deleting the project folder along with the app (the user asked for a
+  button for published apps; the folder is left alone).
 
 0. **Session 9 with the user.** Built on their answers of 2026-12-21: the feed is found in the
    app and offered, not searched for; the catalogue is searched and the user picks the entry;
@@ -706,7 +731,7 @@ Loose ends:
   the last assignment goes.
 - Preview: the icon is only compared when the recipe names one (`intune.icon`); the icon a
   build extracts from the app is not known before the build. An icon the recipe doesn't name
-  is not removed from the app (unlike scripts and assignments). Role scope tags, categories and
+  is not removed from the app (unlike scripts and assignments). Categories and
   the featured flag are neither sent by a publish nor shown. The upload path sends the same
   metadata as the metadata path plus the detection info, which the preview shows as the
   version change only.

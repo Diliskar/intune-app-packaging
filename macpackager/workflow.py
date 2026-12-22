@@ -12,7 +12,7 @@ from .builder import BuildResult, build
 from .config import load_config, resolve_signing_identity
 from .events import ProgressLike, Reporter, as_reporter
 from .project import Project
-from .state import (history_with, import_warnings, load_state, package_fingerprint, package_fingerprint_cached,
+from .state import (forget_app, history_with, import_warnings, load_state, package_fingerprint, package_fingerprint_cached,
                     save_contents, save_state, upload_entry)
 from .util import PackagingError
 
@@ -86,20 +86,50 @@ def needs_upload(project: Project, sign: Optional[bool] = None, cached: bool = F
 
 
 def check_assignments(project: Project, graph, reporter: Reporter) -> List[str]:
-    """Look the assignment groups up before anything is built, created or uploaded.
+    """Look the assignment groups and scope tags up before anything is built, created or uploaded.
 
     Raises for what would make the publish fail at its last step (a group that doesn't
     exist, an ambiguous name); returns the warnings, which are reported as well.
     """
     from .intune.groups import check_assignments as check, problems
+    from .intune.scopetags import check_scope_tags
 
     errors, warnings = problems(check(graph, project.intune.assignments))
+    tag_errors = check_scope_tags(graph, project.intune.scope_tags).errors
     for message in warnings:
         reporter.warn(message)
     if errors:
         raise PackagingError("the assignments can't be applied (nothing was changed in Intune):\n"
                              + "\n".join(f"- {e}" for e in errors))
+    if tag_errors:
+        raise PackagingError("the scope tags can't be set (nothing was changed in Intune):\n"
+                             + "\n".join(f"- {e}" for e in tag_errors))
     return warnings
+
+
+def delete_from_intune(project: Project, graph, app_id: str, progress: ProgressLike = None) -> dict:
+    """Delete the project's app in Intune. The project stays, unlinked: its next publish creates a new app.
+
+    app_id: the app the user agreed to delete; refused if the recipe names another one by now.
+    """
+    from .intune.macos import delete_app
+    from .recipe_io import clear_app_id
+
+    reporter = as_reporter(progress)
+    if not project.intune or not project.intune.app_id:
+        raise PackagingError("the project has no app in Intune")
+    if project.intune.app_id != app_id:
+        raise PackagingError("the recipe names another Intune app by now: nothing was deleted")
+    name = delete_app(graph, app_id)
+    reporter.log(f"deleted '{name}' ({app_id}) from Intune" if name else f"app {app_id} was no longer in Intune")
+    try:
+        clear_app_id(project.recipe)
+    except (PackagingError, OSError) as exc:
+        raise PackagingError(f"the app is deleted in Intune, but its appId could not be removed from the recipe: {exc}. "
+                             "Remove 'appId' under intune: by hand") from exc
+    forget_app(project)
+    reporter.log("the project was kept; Publish would create a new app")
+    return {"app_id": app_id, "name": name, "existed": name is not None}
 
 
 def publish_project(project: Project, graph, progress: ProgressLike = None, sign: Optional[bool] = None,

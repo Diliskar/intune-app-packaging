@@ -49,6 +49,7 @@ class IntuneSettings:
     information_url: str = ""
     privacy_url: str = ""
     assignments: List[Assignment] = field(default_factory=list)
+    scope_tags: List[str] = field(default_factory=list)   # ids or names; empty = the app's tags are left alone
 
 
 @dataclass
@@ -106,6 +107,15 @@ def _optional_bool(value, key: str) -> Optional[bool]:
     if value is None or isinstance(value, bool):
         return value
     raise PackagingError(f"{key} must be true or false, got {value!r}")
+
+
+def _scope_tags(value) -> List[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(isinstance(t, bool) or not isinstance(t, (str, int)) or not str(t).strip()
+                                          for t in value):
+        raise PackagingError('intune.scopeTags must be a list of scope tag names or ids, e.g. ["Berlin"]')
+    return list(dict.fromkeys(str(t).strip() for t in value))
 
 
 def load_project(recipe: Path) -> Project:
@@ -225,6 +235,7 @@ def load_project(recipe: Path) -> Project:
             information_url=it.get("informationUrl", ""),
             privacy_url=it.get("privacyUrl", ""),
             assignments=assignments,
+            scope_tags=_scope_tags(it.get("scopeTags")),
         )
         s = project.intune
         for label, path in (("intune.icon", s.icon), ("intune.preInstallScript", s.pre_install_script),

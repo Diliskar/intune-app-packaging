@@ -33,6 +33,7 @@ function macosDraftFromRecipe(recipe) {
       description: intune.description ?? "",
       ignoreVersionDetection: !!intune.ignoreVersionDetection,
       ...Object.fromEntries(MACOS_INTUNE_OPTIONAL.map((k) => [k, intune[k] ?? ""])),
+      scopeTags: [].concat(intune.scopeTags ?? []).map(String),
       assignments: (intune.assignments || []).map((a) => ({
         intent: a.intent || "required",
         group: a.group ?? a.target ?? "",
@@ -105,6 +106,10 @@ function macosRecipeFromDraft(draft, original) {
     intune.ignoreVersionDetection = !!draft.intune.ignoreVersionDetection;
   }
   for (const k of MACOS_INTUNE_OPTIONAL) setOpt(intune, k, str(draft.intune[k]));
+  // Without tags the key goes, and Publish leaves the app's alone. An empty one in the file stays as it is.
+  const tags = draft.intune.scopeTags.map(str).filter(Boolean);
+  if (tags.length) intune.scopeTags = tags;
+  else if ([].concat(origIntune.scopeTags ?? []).length) delete intune.scopeTags;
   const assignments = draft.intune.assignments
     .filter((a) => str(a.group))
     .map((a) => {

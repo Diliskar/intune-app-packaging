@@ -56,6 +56,7 @@ intune:
   # icon: files/icon.png                # defaults to the app icon
   # preInstallScript: scripts/intune-pre.sh    # run by the Intune agent
   # postInstallScript: scripts/intune-post.sh
+  # scopeTags: ["Berlin"]               # names or ids; left out: the app's tags stay as they are
   assignments:
   #  - intent: required          # required | available | uninstall
   #    group: "Mac - Pilot"      # group name or object id, or allDevices / allUsers

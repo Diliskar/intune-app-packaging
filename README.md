@@ -45,6 +45,9 @@ Administrator.
 
 Optional:
 
+- **Scope tags by name:** add the delegated permission `DeviceManagementRBAC.Read.All` and grant
+  admin consent, then sign out and in again in macpackager. It is only used to read the names of
+  the tenant's scope tags. Without it, a recipe can still name a scope tag by its id.
 - **Device code sign-in** (instead of, or in addition to, the browser): Authentication →
   *Allow public client flows* = **Yes**.
 - **Unattended use** (app-only, no user): add the same two permissions as **Application**
@@ -241,11 +244,33 @@ instead; `--yes` says that the removals are meant. Assignments that are replaced
 are not asked about.
 
 Not everything is taken away like that: an icon the recipe doesn't name is left as it is in
-Intune (or replaced by the app's own icon when a new package is uploaded), and categories,
-scope tags and the featured flag are never touched.
+Intune (or replaced by the app's own icon when a new package is uploaded), and categories
+and the featured flag are never touched. Scope tags are only changed when the recipe names some.
 
 It also warns when the package in Intune is not the one the project uploaded last (somebody
 uploaded from another Mac, or in the portal).
+
+### Scope tags
+
+Optional. They decide which admins see the app in Intune:
+
+```yaml
+intune:
+  scopeTags: ["Berlin", "3"]      # names or ids
+```
+
+- The list replaces the app's scope tags. **Without `scopeTags`, publish leaves them alone:** a
+  new app gets Intune's default, an existing app keeps what it has. To go back to only the
+  default tag, name it: `["0"]`.
+- Names need an optional permission (see [Setup](#setup)); ids always work. An unknown tag stops
+  the publish before anything is changed.
+
+### Delete an app from Intune
+
+**Delete…** in the web UI (on every project that has an app in Intune; sign in first) deletes
+the app with its packages and assignments, after a confirmation. It can't be undone, and it does
+not uninstall the app from Macs that have it. The project is kept: only its `appId` and the
+record of what was uploaded are removed, so the next Publish creates a new app.
 
 ### Update an app with a new installer version
 
@@ -375,7 +400,8 @@ in Intune, and publishing the project unchanged sends Intune the values it alrea
   because publishing replaces all assignments of the app with the recipe's list, also when
   that list is empty: an app whose assignments could not be taken over would lose them all.
   Look at the preview before the first publish of an imported app.
-- Categories, scope tags and the featured flag are neither imported nor touched by a publish.
+- Scope tags are imported (unless the app only has the default one). Categories and the featured
+  flag are neither imported nor touched by a publish.
 - Only apps of the type *macOS app (PKG)* can be imported. A DMG or line-of-business app
   can't be updated as one; it needs a new app.
 

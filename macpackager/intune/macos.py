@@ -16,6 +16,7 @@ from ..project import ICON_TYPES, IntuneSettings
 from ..util import PackagingError
 from .content import APPS, GUID, assign, upload_content
 from .graph import GraphClient, GraphError
+from .scopetags import check_scope_tags
 
 CAST = "microsoft.graph.macOSPkgApp"
 SCRIPT_KEYS = ("preInstallScript", "postInstallScript")
@@ -86,6 +87,16 @@ def detection_body(build: BuildResult) -> dict:
     }
 
 
+def scope_tags_body(graph: GraphClient, settings: IntuneSettings) -> dict:
+    """The scope tags, by id. Nothing for a recipe without any: the app then keeps the tags it has."""
+    if not settings.scope_tags:
+        return {}
+    check = check_scope_tags(graph, settings.scope_tags)
+    if check.errors:
+        raise PackagingError("\n".join(check.errors))
+    return {"roleScopeTagIds": check.ids}
+
+
 def app_body(settings: IntuneSettings, build: BuildResult) -> dict:
     return {**metadata_body(settings, build.icon_png), **detection_body(build)}
 
@@ -101,17 +112,18 @@ def publish(graph: GraphClient, settings: IntuneSettings, build: BuildResult,
     later step (e.g. assignments) never leaves an app in Intune that the recipe doesn't know.
     """
     reporter = as_reporter(progress)
+    tags = scope_tags_body(graph, settings)
     if settings.app_id:
         app_id = settings.app_id
         reporter.log(f"uploading new package to existing app {app_id}")
         # Content first: a metadata PATCH right before contentVersions triggers 412s.
         cv_id = upload_content(graph, app_id, build.pkg_path, CAST, reporter)
-        graph.patch(f"{APPS}/{app_id}", app_body(settings, build))
+        graph.patch(f"{APPS}/{app_id}", {**app_body(settings, build), **tags})
         reporter.log("metadata and detection info updated")
     else:
         # A new app has no scripts to remove: leave the empty ones out, as before.
         body = {k: v for k, v in app_body(settings, build).items() if not (k in SCRIPT_KEYS and v is None)}
-        app = graph.post(APPS, body)
+        app = graph.post(APPS, {**body, **tags})
         app_id = app["id"]
         reporter.log(f"created app {app_id} ({settings.display_name})")
         if on_created:
@@ -130,7 +142,7 @@ def update_metadata(graph: GraphClient, settings: IntuneSettings, progress: Prog
     'Published'); workflow.publish_project only comes here for an app with an upload on record.
     """
     reporter = as_reporter(progress)
-    graph.patch(f"{APPS}/{settings.app_id}", metadata_body(settings))
+    graph.patch(f"{APPS}/{settings.app_id}", {**metadata_body(settings), **scope_tags_body(graph, settings)})
     reporter.log(f"metadata updated on {settings.app_id}")
     assign(graph, settings.app_id, settings.assignments, reporter)
 
@@ -154,6 +166,24 @@ def get_app(graph: GraphClient, app_id: str) -> dict:
                              "(PKG): only macOSPkgApp can be imported and updated")
     app["assignments"] = graph.get_all(f"{APPS}/{app_id}/assignments")
     return app
+
+
+def delete_app(graph: GraphClient, app_id: str) -> Optional[str]:
+    """Delete a macOS PKG app, its packages and its assignments. Returns its name, None if it was gone already.
+
+    The app is read first: an id that names another kind of app (a typo in a recipe) is refused."""
+    try:
+        name = get_app(graph, app_id).get("displayName") or app_id
+        graph.delete(f"{APPS}/{app_id}")
+    except AppUnavailable as exc:
+        if isinstance(exc.__cause__, GraphError):       # 404: nothing there
+            return None
+        raise
+    except GraphError as exc:
+        if exc.status == 404:                           # deleted by somebody else in between
+            return None
+        raise
+    return name
 
 
 def find_app(graph: GraphClient, ref: str) -> str:

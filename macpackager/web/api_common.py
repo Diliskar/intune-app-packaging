@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api")
 # Bump when the API changes in a way the frontend depends on. The page compares it with
 # its own EXPECTED_API_VERSION: static files are re-read on every request, Python code
 # only on restart, so after an update the page can be newer than the running server.
-API_VERSION = 12
+API_VERSION = 13
 
 PLATFORMS = [
     {"id": "macos", "label": "macOS", "enabled": True},
@@ -82,6 +82,17 @@ def groups(q: str = Query("", max_length=120), ctx: WebContext = Depends(get_ctx
     if len(q.strip()) < 2:
         return []
     return search_groups(ctx.auth.graph(), q)
+
+
+@router.get("/scope-tags")
+def scope_tags(ctx: WebContext = Depends(get_ctx)):
+    """The tenant's scope tags. Without the (optional) permission to read them: none, and `error` says why."""
+    from ..intune.graph import GraphError, GraphUnavailable
+    from ..intune.scopetags import list_scope_tags, unavailable_reason
+    try:
+        return {"tags": list_scope_tags(ctx.auth.graph()), "error": None}
+    except (GraphError, GraphUnavailable) as exc:
+        return {"tags": [], "error": unavailable_reason(exc)}
 
 
 class GroupIds(BaseModel):

@@ -7,7 +7,7 @@ replaces the file, so a tool can never leave an invalid recipe behind.
 
 Format rules kept on write (see HANDOVER.md):
   - files[].mode is always a quoted string ("0644"); unquoted YAML octal is ambiguous
-  - minimumOS / version / group values are quoted strings (13.0 would become a float)
+  - minimumOS / version / group / scope tag values are quoted strings (13.0 would become a float)
   - empty `files` / `assignments` are written as `files:` (null), never `[]`
   - a string that YAML 1.1 reads as something else (yes, no, on, 12:30, 010) is quoted:
     ruamel writes YAML 1.2, where those are plain strings, but recipes are read with PyYAML
@@ -37,13 +37,14 @@ KEY_ORDER = {
     ("updates",): ["sparkle", "cask"],
     ("intune",): ["displayName", "publisher", "description", "minimumOS", "ignoreVersionDetection", "appId",
                   "icon", "preInstallScript", "postInstallScript", "developer", "owner", "notes",
-                  "informationUrl", "privacyUrl", "assignments"],
+                  "informationUrl", "privacyUrl", "scopeTags", "assignments"],
     ("files", "*"): ["src", "dest", "mode"],
     ("intune", "assignments", "*"): ["intent", "group", "exclude"],
     ("scripts",): ["preinstall", "postinstall"],
     ("signing",): ["enabled", "identity"],
 }
-QUOTED = {("version",), ("files", "*", "mode"), ("intune", "minimumOS"), ("intune", "assignments", "*", "group")}
+QUOTED = {("version",), ("files", "*", "mode"), ("intune", "minimumOS"), ("intune", "assignments", "*", "group"),
+          ("intune", "scopeTags", "*")}
 NULL_WHEN_EMPTY = {("files",), ("intune", "assignments")}
 
 
@@ -266,3 +267,8 @@ def set_update_source(path: Path, kind: Optional[str], ref: Optional[str] = None
 def set_app_id(path: Path, app_id: str) -> Project:
     """Store the Intune app id after the first publish, so the next publish updates that app."""
     return set_value(path, ["intune", "appId"], app_id)
+
+
+def clear_app_id(path: Path) -> Project:
+    """Forget the Intune app (it was deleted), so the next publish creates a new one."""
+    return set_value(path, ["intune", "appId"], None)

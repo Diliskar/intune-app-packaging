@@ -111,3 +111,6 @@ class GraphClient:
 
     def patch(self, path: str, body: dict) -> Optional[dict]:
         return self.request("PATCH", path, json=body)
+
+    def delete(self, path: str) -> None:
+        self.request("DELETE", path)

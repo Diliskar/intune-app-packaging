@@ -340,6 +340,26 @@ def publish_project(name: str, body: PublishIn = PublishIn(), ctx: WebContext = 
     return ctx.jobs.submit("publish", f"Publish {name}", run, project=name).summary()
 
 
+class DeleteIn(BaseModel):
+    app_id: str                          # the app the user was shown and agreed to delete
+
+
+@router.post("/projects/{name}/delete")
+def delete_app(name: str, body: DeleteIn, ctx: WebContext = Depends(get_ctx)):
+    """Delete the project's app in Intune (a job). The project itself stays, without the link to the app."""
+    d = project_dir(ctx, name)
+    project = load_project(d)
+    if not project.intune or project.intune.app_id != body.app_id:
+        raise HTTPException(409, "the recipe names another Intune app by now: reload the project")
+    ctx.auth.provider  # raises 503 if Intune auth isn't configured
+    _busy(ctx, name)
+
+    def run(reporter):
+        return workflow.delete_from_intune(load_project(d), ctx.auth.graph(interactive=True), body.app_id, reporter)
+
+    return ctx.jobs.submit("delete", f"Delete {name} from Intune", run, project=name).summary()
+
+
 @router.get("/projects/{name}/plan")
 def publish_plan(name: str, force_upload: bool = False, sign: Optional[bool] = None,
                  ctx: WebContext = Depends(get_ctx)):
@@ -484,7 +504,7 @@ def project_intune_app(name: str, ctx: WebContext = Depends(get_ctx)):
             raise HTTPException(404, f"app {project.intune.app_id} no longer exists in Intune")
         raise
     keys = ("id", "displayName", "publisher", "primaryBundleId", "primaryBundleVersion", "committedContentVersion",
-            "publishingState", "lastModifiedDateTime", "createdDateTime", "fileName", "isAssigned")
+            "publishingState", "lastModifiedDateTime", "createdDateTime", "fileName", "isAssigned", "roleScopeTagIds")
     return {k: app.get(k) for k in keys}
 
 
@@ -551,6 +571,7 @@ def app_preview(app_id: str, request: Request, ctx: WebContext = Depends(get_ctx
         "icon": f"data:{snap.icon_type};base64,{base64.b64encode(snap.icon).decode()}" if snap.icon else None,
         "assignments": [{"intent": a.intent, "group": a.target, "exclude": a.exclude,
                          "name": snap.group_names.get(a.target)} for a in snap.assignments],
+        "scope_tags": snap.scope_tags,
         "warnings": snap.warnings, "source": installer_placeholder(snap.file_name),
         "suggested": suggested, "prefix": prefix,
         "project": _linked_projects(ctx).get(snap.app_id.lower()), "portal_url": portal_url(snap.app_id),

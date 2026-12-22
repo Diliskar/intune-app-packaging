@@ -155,6 +155,18 @@ def save_import(project: Project, app_id: str, content_version: Optional[str], v
         _write(project, state)
 
 
+# What the state says about the app in Intune. The rest (installer contents, download, the last
+# update check, the list of uploads) is about the project and outlives the app.
+_APP_KEYS = ("app_id", "content_version", "fingerprint", "version", "pkg", "bundle_id", "build", "signer",
+             "updated", "metadata_updated", "imported")
+
+
+def forget_app(project: Project) -> None:
+    """The app was deleted in Intune: nothing is uploaded any more."""
+    with _LOCK:
+        _write(project, {k: v for k, v in load_state(project).items() if k not in _APP_KEYS})
+
+
 def import_warnings(project: Project) -> list:
     """What an import could not take over, for as long as nothing was published from the project."""
     state = load_state(project)

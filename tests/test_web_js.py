@@ -644,7 +644,7 @@ class ImportViewTest(unittest.TestCase):
         self.assertEqual(r["kept"], {"name": "Chrome", "folder": "demo", "identifier": "com.contoso.pkg.chrome"})
         self.assertFalse(r["badId"])
         self.assertEqual(r["back"], ["apps", None])
-        self.assertEqual(r["gets"], ["/api/macos/apps", "/api/macos/apps/a2", "/api/macos/apps"])
+        self.assertEqual(r["gets"], ["/api/macos/apps", "/api/scope-tags", "/api/macos/apps/a2", "/api/macos/apps"])
 
     def test_import_shows_the_project(self):
         r = self.run_js(self.SETUP + """

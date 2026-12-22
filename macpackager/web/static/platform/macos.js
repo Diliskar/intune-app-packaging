@@ -19,6 +19,10 @@ function macosView() {
     intune: null,         // live app state from Intune
     intuneError: null,
     groupNames: {},
+    scopeTags: { loaded: false, tags: [], error: null },    // the tenant's (GET /api/scope-tags)
+    tagInput: "",         // the scope tag being typed or picked in the editor
+    deleteView: null,     // the open "Delete from Intune" dialog: {project, app_id, name, app, gone}
+    deletePreparing: false,
     // Live check of the assignment groups (POST /api/groups/check). `sig` is the list it was
     // made for: results are only shown while the list on screen is still that one.
     groupCheck: { sig: null, byIndex: {}, error: null },
@@ -89,6 +93,8 @@ function macosView() {
     status(s) { return MACOS_STATUS[s] || { label: s, cls: "" }; },
 
     onAuthChanged(signedIn) {
+      this.scopeTags = { loaded: false, tags: [], error: null };       // maybe another tenant, or a new permission
+      this.deleteView = null;
       this.loadLive();
       if (this.importer?.step === "apps") this.importLoadApps();
       // "Sign in to compare" in the Publish preview: now there is something to compare with.
@@ -158,6 +164,7 @@ function macosView() {
           .catch(() => {});
       }
       this.scheduleGroupCheck(0);
+      this.loadScopeTags();
       if (d.app_id) {
         const name = d.name;
         try {
@@ -336,6 +343,35 @@ function macosView() {
     get intuneCfg() { return this.recipe.intune || {}; },
     get assignments() { return this.intuneCfg.assignments || []; },
     get busy() { return !!this.detail?.active_job || this.consoleBusyHere || this.preflighting; },
+    // -- scope tags -------------------------------------------------------------------------
+    // Reading their names is an optional permission: without it, ids are shown and can be typed.
+    async loadScopeTags() {
+      if (this.scopeTags.loaded || !Alpine.store("auth").signedIn) return;
+      const asked = this.scopeTags;
+      asked.loaded = true;
+      try {
+        const r = await api.get("/api/scope-tags");
+        if (this.scopeTags === asked) this.scopeTags = { loaded: true, tags: r.tags, error: r.error };
+      } catch {
+        asked.loaded = false;         // the next load tries again
+      }
+    },
+    tagLabel(tag) {
+      const known = this.scopeTags.tags.find((t) => t.id === String(tag));
+      return known ? known.displayName : String(tag) === "0" ? "Default" : /^\d+$/.test(tag) ? `id ${tag}` : String(tag);
+    },
+    get recipeTags() { return [].concat(this.intuneCfg.scopeTags ?? []).map((t) => this.tagLabel(t)).join(", "); },
+    get liveTags() { return (this.intune?.roleScopeTagIds || []).map((t) => this.tagLabel(t)).join(", "); },
+    // A name that is known is kept as its id: that survives a rename and needs no lookup to publish.
+    addTag() {
+      const text = this.tagInput.trim();
+      this.tagInput = "";
+      if (!text || !this.draft) return;
+      const known = this.scopeTags.tags.find((t) => t.displayName.toLowerCase() === text.toLowerCase());
+      const tag = known ? known.id : text;
+      if (!this.draft.intune.scopeTags.includes(tag)) this.draft.intune.scopeTags.push(tag);
+    },
+    removeTag(tag) { this.draft.intune.scopeTags = this.draft.intune.scopeTags.filter((t) => t !== tag); },
     get consoleBusyHere() {
       const c = Alpine.store("console");
       return c.running && c.job?.project === this.selected;
@@ -450,6 +486,30 @@ function macosView() {
       this._planAfterSignIn = true;
       Alpine.store("auth").signIn();
     },
+    // Delete the app in Intune: read it first, so the dialog says what goes. The project stays.
+    async askDelete() {
+      const name = this.selected, app_id = this.detail.app_id;
+      this.deletePreparing = true;
+      try {
+        let app = null;
+        try {
+          app = await api.get(`/api/macos/projects/${encodeURIComponent(name)}/intune`);
+        } catch (e) {
+          if (e.status !== 404) throw e;        // 404: gone already, only the link is left to remove
+        }
+        if (this.selected !== name || this.flow || this.editing || this.detail?.app_id !== app_id) return;
+        this.deleteView = { project: name, app_id, app, gone: !app, name: app?.displayName || this.intuneCfg.displayName || name };
+      } catch (e) {
+        if (e.code !== "offline" && e.code !== "session_locked") Alpine.store("toast").error(`Delete can't be prepared: ${e.message}`);
+      } finally {
+        this.deletePreparing = false;
+      }
+    },
+    async confirmDelete() {
+      const v = this.deleteView;
+      this.deleteView = null;
+      if (v && v.project === this.selected) await this.startJob("delete", { app_id: v.app_id });
+    },
     // The plan in words (the template only places them).
     get planHeadline() {
       const p = this.planView;
@@ -512,6 +572,9 @@ function macosView() {
         const w = r.warnings?.length || 0;
         if (w) Alpine.store("toast").show(`${done}, with ${w} warning${w > 1 ? "s" : ""} (see Activity)`, "warn", 12000);
         else Alpine.store("toast").show(done, "ok");
+      } else if (job.status === "succeeded" && job.kind === "delete" && job.result) {
+        Alpine.store("toast").show(job.result.existed ? `Deleted ${job.result.name} from Intune. The project was kept.`
+          : "The app was no longer in Intune. The project is not linked to it any more.", "ok", 7000);
       } else if (job.status === "succeeded" && job.kind === "build" && job.result) {
         Alpine.store("toast").show(`Built ${job.result.pkg}`, "ok");
       }
@@ -718,6 +781,7 @@ function macosView() {
       const im = this.importer;
       if (app.project) return this.open(app.project);
       Object.assign(im, { opening: app.id, error: null });
+      this.loadScopeTags();
       try {
         const preview = await api.get(`/api/macos/apps/${encodeURIComponent(app.id)}`);
         if (this.importer !== im) return;
@@ -884,6 +948,8 @@ function macosView() {
                             payloadSel: { kind: "folder", path: "/Library/Preferences" }, payloadClosed: {},
                             payloadFolders: [], payloadDirs: {}, payloadOver: null, payloadDrag: null });
       this.tab = "source";
+      this.tagInput = "";
+      this.loadScopeTags();
       try { this.identities = (await api.get("/api/settings")).identities; } catch { this.identities = []; }
     },
     cancelEdit() {
