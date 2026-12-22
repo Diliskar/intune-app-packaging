@@ -441,11 +441,12 @@ else the *Projects folder* setting, else `./projects` (see
   *changes*. Problems that would stop the publish are listed and disable the button. Signed
   out, the preview can't compare: **Sign in to compare** signs in and opens it again. See
   [See what a publish will change](#see-what-a-publish-will-change).
-- **Update…** (on every project that has an app in Intune) is the path for a new version:
+- **Update…** is the path for a new version, and for the first installer of a project whose
+  recipe was written by hand (with a `download: url:`, **Download it…** in the Source card fetches it):
   drop or choose the new installer, see its version against the one in Intune and anything
   worth checking (older, same version, a different app), choose whether to copy it into the
-  project and whether to delete the previous installer, then **Use this installer**. The
-  Publish preview opens next. Nothing changes in Intune before you publish there.
+  project and whether to delete the previous installer, then **Use this installer**. For
+  an app that is in Intune, the Publish preview opens next. Nothing changes in Intune before you publish there.
 - **Delete…** deletes the project's app from Intune after a confirmation and keeps the project. See
   [Delete an app from Intune](#delete-an-app-from-intune).
 - **A download link** works in place of a file in the wizard and in **Update…**: paste the

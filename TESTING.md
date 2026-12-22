@@ -186,7 +186,7 @@ throwaway app, below). Not done: anything that needs a second Mac or a real sync
       the All devices virtual group is rejected. So the group check's warning is the only
       place this shows, and it stays a warning (Intune offers no error to mirror).
 - [x] **Missing installer:** status *Installer missing*, Build disabled, **Choose it again…**
-      opens Edit; Publish sends only metadata and assignments, with a warning; Force upload
+      opens Update… (Edit, before 2026-12-22); Publish sends only metadata and assignments, with a warning; Force upload
       is refused. A path that isn't there is flagged in Review & save.
 - [x] **Server stopped:** banner "No connection", gone again when it is back. Killed during a
       publish: *reconnecting…*, and after a restart the job is *lost* with an explanation.

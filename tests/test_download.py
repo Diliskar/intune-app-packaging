@@ -445,6 +445,26 @@ class DownloadApiTest(SiteCase, WebBase):
         self.assertIn("same file as at the last download", check["warnings"][0])
         self.assertTrue(check["replaces"])
 
+    def test_first_installer_of_a_handwritten_recipe(self):
+        body = self.serve_pkg("/latest")
+        url = f"{self.site.url}/latest"
+        d = self.projects / "byhand"
+        d.mkdir()
+        (d / "recipe.yaml").write_text(f"name: By Hand\nsource: source/ByHand.pkg\nidentifier: com.acme.pkg.byhand\n"
+                                       f"download:\n  url: {url}\nintune:\n  publisher: Acme\n")
+        before = self.client.get("/api/macos/projects/byhand").json()
+        self.assertEqual((before["error"], before["app_id"], before["source"]["exists"], before["download"]["url"]),
+                         (None, None, False, url))
+        self.assertIn("Update… downloads it from the recipe's link", before["message"])
+        info, _, _ = self.inspect({"url": url})
+        update = "/api/macos/projects/byhand/update"
+        check = self.client.post(update + "?dry_run=true", headers=H, json={"incoming_id": info["incoming_id"]})
+        self.assertEqual((check.status_code, check.json()["current_from"]), (200, None), check.text)
+        r = self.client.post(update, headers=H, json={"incoming_id": info["incoming_id"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["status"], r.json()["recipe"]["source"]), ("new", "source/latest.pkg"))
+        self.assertEqual((d / "source" / "latest.pkg").read_bytes(), body)
+
     def test_refusals(self):
         for bad in ("http://example.com/App.dmg", "ftp://example.com/App.dmg", "App.dmg"):
             r = self.client.post("/api/macos/inspect", headers=H, json={"url": bad})

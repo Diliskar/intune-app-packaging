@@ -888,6 +888,33 @@ class UpdateViewTest(unittest.TestCase):
         self.assertEqual(r["posts"], [{"path": "/Users/a/Downloads/Demo-1.1.pkg"}, {"incoming_id": "feedfeedfeedfeed"}])
 
 
+    def test_the_first_installer_of_a_handwritten_recipe(self):
+        """No app in Intune, no installer yet, a link in the recipe: the page can fetch it."""
+        r = self.run_js(self.SETUP + """
+  server.app_id = null; server.state = {}; server.installer = { known: false };
+  Object.assign(view.detail, { app_id: null, state: {}, installer: { known: false }, source: { name: "Demo.pkg", exists: false },
+                               download: { url: "https://example.com/latest", host: "example.com", last: null } });
+  const first = view.installerNeverSeen;
+  view.startUpdate(view.detail.download.url);
+  await settle();
+  const inspecting = { step: view.updater.step, link: view.updater.link };
+  checkAnswer = check({ uploaded: true, relation: "unknown", current_from: null, current_version: null,
+                        old_source: { name: "Demo.pkg", exists: false, rel: "source/Demo.pkg" } });
+  await detected({ ...INFO, uploaded: true });
+  const compare = { step: view.updater.step, canRemove: view.updateCanRemoveOld };
+  await view.updateApply();
+  view.detail.installer = { known: true };
+  return { first, inspecting, compare, posts: posts.map((p) => p[0]), sent: posts[0][1], source: view.detail.source,
+           updater: view.updater, preview: view.planView, later: view.installerNeverSeen };
+""")
+        self.assertEqual((r["first"], r["later"]), (True, False))
+        self.assertEqual(r["inspecting"], {"step": "inspect", "link": "https://example.com/latest"})
+        self.assertEqual(r["compare"], {"step": "compare", "canRemove": False})
+        self.assertEqual(r["posts"], ["/api/macos/inspect", "/api/macos/projects/demo/update?dry_run=true",
+                                      "/api/macos/projects/demo/update"])
+        self.assertEqual(r["sent"], {"url": "https://example.com/latest"})
+        self.assertEqual((r["source"]["exists"], r["updater"], r["preview"]), (True, None, None))
+
     def test_a_download_link(self):
         r = self.run_js(self.SETUP + """
   // Update…: the recipe's link is offered again; a new package starts with an empty field

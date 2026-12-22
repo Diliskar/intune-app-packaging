@@ -514,8 +514,8 @@
                         :disabled="busy || !!detail.error || deletePreparing === true || !$store.auth.signedIn"
                         :title="$store.auth.signedIn ? 'Delete the app from Intune; the project is kept' : 'Sign in to delete the app from Intune'">Delete…</button>
                 <button :disabled="!canEdit" @click="startEdit()" :title="detail.error ? 'Fix the recipe here' : ''">Edit</button>
-                <button x-show="detail.app_id" :disabled="busy || !!detail.error" @click="startUpdate()"
-                        title="A new version of the installer for this app: compare it, then publish it">Update…</button>
+                <button :disabled="busy || !!detail.error" @click="startUpdate()"
+                        :title="detail.source?.exists === false ? 'Give the project its installer: a file or a download link' : 'A new version of the installer for this app: compare it, then publish it'">Update…</button>
                 <button :disabled="busy || !!detail.error || detail.source?.exists === false" @click="build()"
                         :title="detail.source?.exists === false ? 'The installer file is missing' : ''">Build</button>
                 <button class="primary" :disabled="busy || !!detail.error || !$store.auth.configured" @click="publish()">Publish</button>
@@ -878,8 +878,10 @@
                     <dt>Installer</dt>
                     <dd><span class="mono" x-text="detail.source.name"></span>
                       <span class="pill err" x-show="!detail.source.exists">missing</span>
-                      <button class="small" x-show="!detail.source.exists" @click="detail.app_id ? startUpdate() : startEdit()"
-                              x-text="detail.state?.imported && !detail.state?.fingerprint ? 'Choose the installer…' : 'Choose it again…'"></button></dd>
+                      <button class="small" x-show="!detail.source.exists && detail.download?.url" :disabled="busy"
+                              @click="startUpdate(detail.download.url)" title="Download it from the recipe's link and look at what it is">Download it…</button>
+                      <button class="small" x-show="!detail.source.exists" :disabled="busy" @click="startUpdate()"
+                              x-text="installerNeverSeen ? 'Choose the installer…' : 'Choose it again…'"></button></dd>
                     <dt>Type</dt>
                     <dd x-text="{dmg: 'Disk image (.dmg)', pkg: 'Installer package (.pkg)', app: 'Application (.app)', zip: 'Zip archive (.zip)'}[detail.source.kind] || '—'"></dd>
                     <dt x-show="detail.source.size">Size</dt>

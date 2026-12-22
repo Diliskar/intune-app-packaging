@@ -115,7 +115,8 @@ def project_status(project: Project) -> dict:
                     "message": f"installer not found: {project.source}. Package {state.get('version')} is in "
                                "Intune, so Publish still updates metadata and assignments; choose the installer "
                                "again to build or upload a new version"}
-        return {"status": "error", "message": f"installer not found: {project.source}"}
+        how = "downloads it from the recipe's link" if project.download_url else "takes a file or a download link"
+        return {"status": "error", "message": f"installer not found: {project.source}. Update… {how}"}
     if not project.intune.app_id:
         return {"status": "new", "message": "not published yet: Publish creates a new Intune app"}
     try:

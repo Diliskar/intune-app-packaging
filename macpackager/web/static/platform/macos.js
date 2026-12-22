@@ -340,6 +340,9 @@ function macosView() {
     // The wizard, the import or an update has the content area: the open project is not shown.
     get flow() { return !!(this.wizard || this.importer || this.updater); },
     get recipe() { return this.detail?.recipe || {}; },
+    // Nothing was built, inspected or uploaded here yet (a recipe written by hand, an import):
+    // a missing installer is then one to get for the first time.
+    get installerNeverSeen() { return !this.detail?.installer?.known && !this.detail?.state?.fingerprint; },
     get intuneCfg() { return this.recipe.intune || {}; },
     get assignments() { return this.intuneCfg.assignments || []; },
     get busy() { return !!this.detail?.active_job || this.consoleBusyHere || this.preflighting; },
