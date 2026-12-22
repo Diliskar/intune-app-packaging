@@ -305,10 +305,24 @@ def _offered_update(project, force: bool):
     from . import tracker
     tracker.check(project)
     st = tracker.status(project)
+    if st["unknown"] == "not_inspected":
+        # The installer is here and only was not looked at: that is cheaper than a download, and
+        # gives the comparison something to compare with.
+        from .scaffold import inspect_installer
+        from .state import save_contents
+        print(f"{'inspecting:':<12}{project.source.name} (its version is not on record)")
+        try:
+            save_contents(project, inspect_installer(project.source)["contents"])
+            st = tracker.status(project)
+        except (PackagingError, OSError) as exc:
+            print(f"warning:    the project's installer could not be inspected: {str(exc).splitlines()[0]}")
     print(f"{'updates:':<12}{tracker.summary(st)}")
     for note in st["notes"]:
         print(f"note:       {note}")
-    if st["state"] == "available" or (force and st["state"] in ("current", "staged", "unknown")):
+    # no_installer: nothing to compare with, so nothing to be careful about; the new installer is
+    # still shown against "unknown" before it is taken (_apply_update)
+    if st["state"] == "available" or st["unknown"] == "no_installer" \
+            or (force and st["state"] in ("current", "staged", "unknown")):
         return st["get_url"] or None
     if st["state"] in ("current", "staged"):
         print("nothing to do. --force takes the version the source offers anyway.")
@@ -344,8 +358,8 @@ def cmd_check(args) -> None:
         st = tracker.status(project)
         print(f"{label}{tracker.summary(st)}")
         pad = " " * len(label)
-        if st["state"] == "available":
-            available += 1
+        if st["state"] == "available" or st["unknown"] == "no_installer":
+            available += st["state"] == "available"
             found = st["found"]
             if st["get_url"]:
                 print(f"{pad}{st['get_url']}")
@@ -366,8 +380,10 @@ def _apply_update(args, project, installer: Path, got) -> None:
     check = check_update(project, contents, installer.name, download=record)
     place = {"intune": "in Intune", "installer": "in the project"}.get(check.current_from, "so far")
     print(f"{place + ': ':<12}{check.current_version or 'unknown'}"
+          f"{' build ' + check.current_build if check.current_build else ''}"
           f"{' (' + check.current_bundle_id + ')' if check.current_bundle_id else ''}")
     print(f"{'new:':<12}{check.new_version or 'unknown'}"
+          f"{' build ' + check.new_build if check.new_build else ''}"
           f"{' (' + check.new_bundle_id + ')' if check.new_bundle_id else ''}, {check.relation}")
     print(f"{'signed by:':<12}{_signed_by(check.new_signer)}")
     for warning in check.warnings:

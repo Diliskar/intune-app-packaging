@@ -960,7 +960,18 @@ class TrackerViewTest(unittest.TestCase):
     view.detail.updates = over === null ? null : { ...server.updates, ...over };
     return { line: view.trackLine, cls: view.trackClass, get: !!view.trackAvailable, have: view.trackHave, stale: !!view.trackStale };
   };
+  const notes = (over) => { view.detail.updates = { ...server.updates, notes: ["a note"], ...over }; return [view.trackLine, view.trackNotes]; };
+  const offer = (over) => { view.detail.updates = { ...server.updates, ...over };
+                            return { first: view.trackFirst, get: view.trackOffer?.get_url || null, line: view.trackLine, notes: view.trackNotes }; };
   return {
+    first: offer({ state: "unknown", unknown: "no_installer", current_version: null, current_from: null, notes: ["a note"] }),
+    firstNoLink: offer({ state: "unknown", unknown: "no_installer", get_url: null }),
+    notInspected: offer({ state: "unknown", unknown: "not_inspected", notes: ["inspect it"] }),
+    notComparable: offer({ state: "unknown", unknown: "not_comparable" }),
+    newer: offer({}),
+    sameFile: notes({ state: "current", same_file: true }),
+    unknownNotes: notes({ state: "unknown" }),
+    availableNotes: notes({}),
     available: words({}),
     staged: words({ state: "staged" }),
     current: words({ state: "current", found: { version: "1.0" } }),
@@ -976,6 +987,19 @@ class TrackerViewTest(unittest.TestCase):
         self.assertEqual((r["staged"]["line"], r["staged"]["get"]), ("1.1 is in the project and not published yet", False))
         self.assertEqual((r["current"]["line"], r["current"]["get"], r["current"]["cls"]), ("up to date (it offers 1.0)", False, ""))
         self.assertEqual((r["unknown"]["line"], r["unknown"]["have"]), ("it offers 1.1; whether that is newer can't be told", ""))
+        # no installer and nothing published: the note with "Get …" is shown as for a newer version
+        self.assertEqual(r["first"], {"first": True, "get": "https://dl.example.com/Demo-1.1.dmg",
+                                      "line": "it offers 1.1; the project has no installer yet", "notes": []})
+        self.assertEqual((r["firstNoLink"]["first"], r["firstNoLink"]["get"]), (True, None))
+        self.assertEqual(r["notInspected"], {"first": False, "get": None, "notes": ["inspect it"],
+                                             "line": "it offers 1.1; the project's installer was not inspected yet"})
+        self.assertEqual(r["notComparable"], {"first": False, "get": None, "notes": [],
+                                              "line": "it offers 1.1; whether that is newer can't be told"})
+        self.assertEqual((r["newer"]["first"], r["newer"]["get"]), (False, "https://dl.example.com/Demo-1.1.dmg"))
+        # notes of an answer that offers nothing are in the Source card; an offer has them in its note
+        self.assertEqual(r["sameFile"], ["nothing new to get (it names 1.1)", ["a note"]])
+        self.assertEqual(r["unknownNotes"][1], ["a note"])
+        self.assertEqual(r["availableNotes"], ["1.1 is available", []])
         self.assertEqual(r["unchecked"]["line"], "not asked yet")
         self.assertEqual((r["error"]["line"], r["error"]["cls"], r["error"]["stale"]),
                          ("could not be read (example.com answered 404 for the update feed)", "warn-text", False))

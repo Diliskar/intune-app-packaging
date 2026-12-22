@@ -22,8 +22,11 @@ from .util import PackagingError, log, run
 @dataclass
 class BundleInfo:
     bundle_id: str
-    version: str
+    version: str       # CFBundleShortVersionString, what people see and what Intune detects the app by
     install_path: str  # absolute path on the target Mac, e.g. /Applications/Foo.app
+    # CFBundleVersion, where the bundle has one. For some apps the long form of `version`
+    # (Rhino 8: 8.38 and 8.38.26343.13002), for others a count of builds (112).
+    build: Optional[str] = None
 
     @property
     def is_top_level_app(self) -> bool:
@@ -72,8 +75,8 @@ def describe_contents(src: SourceInfo) -> dict:
              if not any(b.install_path.rstrip("/").startswith(p + "/") for p in paths)]
     return {"kind": src.kind, "inner": src.path.name, "pkg_identifier": src.pkg_identifier,
             "pkg_version": src.pkg_version, "signer": src.signer, "feed": src.feed_url,
-            "items": [{"path": b.install_path.rstrip("/"), "bundle_id": b.bundle_id, "version": b.version}
-                      for b in outer]}
+            "items": [{"path": b.install_path.rstrip("/"), "bundle_id": b.bundle_id, "version": b.version,
+                       "build": b.build} for b in outer]}
 
 
 def contents_primary(contents: Optional[dict]) -> tuple:
@@ -85,6 +88,16 @@ def contents_primary(contents: Optional[dict]) -> tuple:
         if str(item.get("path", "")).endswith(".app"):
             return item.get("bundle_id") or None, str(item["version"]) if item.get("version") else None
     return contents.get("pkg_identifier") or None, str(contents["pkg_version"]) if contents.get("pkg_version") else None
+
+
+def contents_build(contents: Optional[dict]) -> tuple:
+    """(build number, looked) of the app contents_primary() goes by: its CFBundleVersion, None if
+    it has none or there is no app. looked: False for contents kept before build numbers were
+    (their items have no "build"): an inspection of the installer finds out."""
+    for item in (contents or {}).get("items") or []:
+        if str(item.get("path", "")).endswith(".app"):
+            return (str(item["build"]) if item.get("build") else None), "build" in item
+    return None, bool(contents)
 
 
 # ------------------------------------------------------------------ signer
@@ -137,7 +150,8 @@ def read_app(app: Path, install_dir: str = "/Applications") -> BundleInfo:
     if not bundle_id:
         raise PackagingError(f"{app} has no CFBundleIdentifier")
     version = str(info.get("CFBundleShortVersionString") or info.get("CFBundleVersion") or "0")
-    return BundleInfo(bundle_id, version, f"{install_dir.rstrip('/')}/{app.name}")
+    build = str(info["CFBundleVersion"]) if info.get("CFBundleVersion") else None
+    return BundleInfo(bundle_id, version, f"{install_dir.rstrip('/')}/{app.name}", build)
 
 
 def read_feed_url(app: Path) -> Optional[str]:
@@ -184,22 +198,30 @@ def _parse_package_info(package_info: Path) -> tuple:
     install_location = root.get("install-location", "/")
     bundles: List[BundleInfo] = []
 
-    # Only direct <bundle> children of <pkg-info> describe payload bundles
-    # (bundle-version/upgrade-bundle/... just reference ids). Nested <bundle>
-    # elements are child bundles whose path is relative to their parent.
+    # pkgbuild describes the payload's bundles in direct <bundle> children of <pkg-info>; what
+    # it writes into <bundle-version>, <upgrade-bundle>, ... only refers to them by id. Nested
+    # <bundle> elements are child bundles whose path is relative to their parent.
     def walk(elem, parent: str) -> None:
         for b in elem.findall("bundle"):
-            bid = b.get("id")
+            bid = b.get("id") or b.get("CFBundleIdentifier")
             rel = (b.get("path") or "")
             rel = rel[2:] if rel.startswith("./") else rel.lstrip("/")
             if not bid or not rel:
                 continue
             path = "/".join(p for p in (parent, rel) if p)
+            if any(known.install_path == "/" + path for known in bundles):
+                continue
             ver = b.get("CFBundleShortVersionString") or b.get("CFBundleVersion") or "0"
-            bundles.append(BundleInfo(bid, ver, "/" + path))
+            bundles.append(BundleInfo(bid, ver, "/" + path, b.get("CFBundleVersion") or None))
             walk(b, path)
 
-    walk(root, install_location.strip("/"))
+    base = install_location.strip("/")
+    walk(root, base)
+    # Installers made with other tools (Packages: Foxit PDF Reader) have no direct <bundle> at all:
+    # they describe the bundles, with path and versions, inside <bundle-version>. An entry
+    # without a path is a reference and is passed over by walk().
+    for holder in root.findall("bundle-version"):
+        walk(holder, base)
     return identifier, version, bundles
 
 

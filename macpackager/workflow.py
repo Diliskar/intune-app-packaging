@@ -173,6 +173,9 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
         values = dict(app_id=app_id, fingerprint=fingerprint, version=result.version, content_version=cv_id,
                       pkg=result.pkg_path.name,
                       bundle_id=result.primary_bundle.bundle_id if result.primary_bundle else result.pkg_identifier,
+                      # the app's build number, where it has one: what a version an update source
+                      # names in its long form is compared with (update.compare_offered)
+                      build=result.primary_bundle.build if result.primary_bundle else None,
                       # who signed the installer it was built from: the next one is compared with it (update.py)
                       signer=(result.contents or {}).get("signer"))
         try:        # the list of uploads is a record, never a reason to lose the state of this one

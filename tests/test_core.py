@@ -89,7 +89,7 @@ intune:
         self.assertEqual(res.bundles[0].bundle_id, "com.example.demo")
         self.assertEqual(res.bundles[0].install_path, "/Applications/Demo.app")
         self.assertEqual(res.contents, {"kind": "app", "inner": "Demo.app", "pkg_identifier": None, "pkg_version": None, "signer": None, "feed": None, "items": [
-            {"path": "/Applications/Demo.app", "bundle_id": "com.example.demo", "version": "1.2.3"}]})
+            {"path": "/Applications/Demo.app", "bundle_id": "com.example.demo", "version": "1.2.3", "build": None}]})
 
         x = expand(res.pkg_path, self.tmp / "x")
         comp = x / "com.example.pkg.demo.pkg"
@@ -151,6 +151,73 @@ intune:
         st = self.app.stat()
         os.utime(self.app, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
         self.assertIsNone(load_contents(project))
+
+    def test_a_pkg_that_names_its_app_only_in_bundle_version(self):
+        # Installers made with "Packages" (Foxit PDF Reader): no <bundle> directly in <pkg-info>;
+        # path and versions are inside <bundle-version>. The package's own version is another number.
+        from macpackager.scaffold import inspect_installer
+        from macpackager.sources import _parse_package_info
+        info = self.tmp / "PackageInfo"
+        info.write_text("""<pkg-info format-version="2" identifier="com.foxit.pkg.pdfreader" version="12.1" install-location="/" auth="root">
+<payload installKBytes="1465735" numberOfFiles="2115"/>
+<bundle-version>
+    <bundle path="./Applications/Foxit PDF Reader.app" CFBundleShortVersionString="2026.2.2.72127" CFBundleVersion="2026.2.2.72127" id="com.foxit-software.Foxit.PDF.Reader" CFBundleIdentifier="com.foxit-software.Foxit.PDF.Reader">
+        <bundle path="./Contents/MacOS/updater.app" CFBundleShortVersionString="2026.2.2" id="com.foxit-software.Foxit.PDF.Reader.Updater"/>
+        <bundle path="./Contents/MacOS/FoxitPDFReaderUpdateService.app" id="sss.FoxitPDFReaderUpdateService"/>
+    </bundle>
+</bundle-version>
+</pkg-info>""")
+        ident, version, bundles = _parse_package_info(info)
+        self.assertEqual((ident, version), ("com.foxit.pkg.pdfreader", "12.1"))
+        self.assertEqual([(b.bundle_id, b.version, b.install_path, b.build) for b in bundles if b.is_top_level_app],
+                         [("com.foxit-software.Foxit.PDF.Reader", "2026.2.2.72127", "/Applications/Foxit PDF Reader.app",
+                           "2026.2.2.72127")])
+        self.assertEqual([b.build for b in bundles[1:]], [None, None])          # CFBundleVersion, where there is one
+        self.assertEqual(len(bundles), 3)
+
+        # the same in a real pkg: pkgbuild's own, rewritten the way Packages writes it
+        first = build(load_project(self.proj), self.tmp / "dist1")
+        x = expand(first.pkg_path, self.tmp / "x")
+        comp = x / "com.example.pkg.demo.pkg" / "PackageInfo"
+        root = ET.parse(comp).getroot()
+        own = root.findall("bundle")
+        self.assertEqual(len(own), 1)
+        for holder in root.findall("bundle-version"):          # pkgbuild's references by id
+            root.remove(holder)
+        holder = ET.SubElement(root, "bundle-version")
+        for b in own:
+            root.remove(b)
+            holder.append(b)
+        root.set("version", "12.1")
+        ET.ElementTree(root).write(comp)
+        other = self.tmp / "packages-style.pkg"
+        subprocess.run(["/usr/sbin/pkgutil", "--flatten", str(x), str(other)], check=True, capture_output=True)
+        got = inspect_installer(other)
+        self.assertEqual(got["apps"], [{"bundle_id": "com.example.demo", "version": "1.2.3", "install_path": "/Applications/Demo.app"}])
+        self.assertEqual((got["suggested"]["version"], got["suggested"]["bundle_id"]), ("1.2.3", "com.example.demo"))
+        self.assertEqual(got["contents"]["items"], [{"path": "/Applications/Demo.app", "bundle_id": "com.example.demo", "version": "1.2.3",
+                                                     "build": None}])
+
+    def test_what_an_earlier_reader_kept_about_a_pkg_without_an_app_is_not_used(self):
+        import json
+        from macpackager.state import STATE_FILE, load_contents, save_contents, source_signature
+        project = load_project(self.proj)
+        kept = {"kind": "pkg", "inner": "Foxit.pkg", "pkg_identifier": "com.foxit.pkg.pdfreader", "pkg_version": "12.1",
+                "signer": None, "feed": None, "items": []}
+        path = project.base_dir / STATE_FILE
+
+        def keep(contents):                                    # as a state file from before has it: no "reader"
+            path.write_text(json.dumps({"installer": {**contents, "sig": source_signature(project.source)}}))
+
+        keep(kept)
+        self.assertIsNone(load_contents(project))              # it may have missed the app: look again
+        save_contents(project, kept)
+        self.assertEqual(load_contents(project), kept)          # the reader of today found none either
+        # what it did find stands, and so does everything about an app
+        with_app = {**kept, "items": [{"path": "/Applications/Demo.app", "bundle_id": "com.example.demo", "version": "1.2.3"}]}
+        for contents in (with_app, {**with_app, "kind": "app", "inner": "Demo.app"}):
+            keep(contents)
+            self.assertEqual(load_contents(project), contents)
 
     def test_nested_bundles_are_not_listed_separately(self):
         from macpackager.sources import BundleInfo, SourceInfo, describe_contents

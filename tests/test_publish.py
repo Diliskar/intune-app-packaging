@@ -226,16 +226,19 @@ class PublishTest(unittest.TestCase):
         def build(project, out_dir, **kw):              # what the builder does: the package lands in dist/
             out_dir.mkdir(parents=True, exist_ok=True)
             built = fake_build(self.tmp)
+            built.bundles[0].build = build_number
             built.pkg_path = out_dir / f"Demo-{version}.pkg"
             built.pkg_path.write_bytes(payload)
             built.version = version
             return built
 
         with mock.patch.object(workflow, "build", side_effect=build):
-            version, payload = "2.0.6", b"x" * 1000
+            version, payload, build_number = "2.0.6", b"x" * 1000, "2.0.6.4711"
             workflow.publish_project(load_project(d), g, progress=lambda m: None)
+            self.assertEqual(load_state(load_project(d))["build"], "2.0.6.4711")      # the app's CFBundleVersion (update.current_build)
             workflow.publish_project(load_project(d), g, progress=lambda m: None)                 # metadata only
-            version, payload = "2.0.7", b"y" * 1200
+            self.assertEqual(load_state(load_project(d))["build"], "2.0.6.4711")
+            version, payload, build_number = "2.0.7", b"y" * 1200, None
             workflow.publish_project(load_project(d), g, progress=lambda m: None, force_upload=True)
         project = load_project(d)
         history = upload_history(project)                # newest first
@@ -243,8 +246,11 @@ class PublishTest(unittest.TestCase):
                          [("2.0.7", "Demo-2.0.7.pkg", 1200, True, APP), ("2.0.6", "Demo-2.0.6.pkg", 1000, True, APP)])
         self.assertEqual(history[1]["sha256"], hashlib.sha256(b"x" * 1000).hexdigest())
         self.assertEqual((history[0]["bundles"], history[0]["pkg_identifier"], history[0]["source"]),
-                         ([{"bundle_id": "com.example.demo", "version": "2.0.6", "install_path": "/Applications/Demo.app"}],
+                         ([{"bundle_id": "com.example.demo", "version": "2.0.6", "build": None,
+                            "install_path": "/Applications/Demo.app"}],
                           "com.example.pkg.demo", "x.pkg"))
+        self.assertEqual(history[1]["bundles"][0]["build"], "2.0.6.4711")
+        self.assertIsNone(load_state(project)["build"])                               # an app without one: known, and none
         self.assertEqual(history[0]["content_version"], load_state(project)["content_version"])
         self.assertEqual(load_state(project)["bundle_id"], "com.example.demo")
         # a package file that is gone, or was built again with other content, is not "kept"

@@ -314,12 +314,14 @@
                     <div>
                       <div class="muted small" x-text="updateCurrentLabel"></div>
                       <div class="update-version" x-text="updater.check.current_version || 'unknown'"></div>
+                      <div class="small muted" x-show="updater.check.current_build" x-text="'build ' + updater.check.current_build"></div>
                       <div class="mono small muted wrap" x-text="updater.check.current_bundle_id || ''"></div>
                     </div>
                     <div class="update-arrow">→</div>
                     <div>
                       <div class="muted small">This installer</div>
                       <div class="update-version" x-text="updater.check.new_version || 'unknown'"></div>
+                      <div class="small muted" x-show="updater.check.new_build" x-text="'build ' + updater.check.new_build"></div>
                       <div class="mono small muted wrap" x-text="updater.check.new_bundle_id || ''"></div>
                     </div>
                     <span class="pill" :class="updateRelation.cls" x-text="updateRelation.label"></span>
@@ -545,22 +547,23 @@
               </div>
             </template>
 
-            <template x-if="!editing && trackAvailable">
+            <template x-if="!editing && trackOffer">
               <div class="note update-note">
                 <div class="update-note-text">
-                  <strong>Version <span x-text="trackAvailable.found.version"></span> is available.</strong>
+                  <strong x-show="!trackFirst">Version <span x-text="trackOffer.found.version"></span> is available.</strong>
+                  <strong x-show="trackFirst">Version <span x-text="trackOffer.found.version"></span> is offered, and the project has no installer yet.</strong>
                   <span x-text="trackHave"></span>
-                  Found <span x-text="trackAvailable.source.where"></span><span
-                    x-show="trackAvailable.found.published">, published <span x-text="fmt.date(trackAvailable.found.published)"></span></span>.
-                  <a x-show="trackAvailable.found.notes_url" :href="trackAvailable.found.notes_url" target="_blank" rel="noopener noreferrer"
-                     x-text="trackAvailable.source.kind === 'cask' ? 'Catalogue entry' : 'Release notes'"></a>
-                  <ul x-show="trackAvailable.notes.length > 0">
-                    <template x-for="(n, i) in trackAvailable.notes" :key="i"><li x-text="n"></li></template>
+                  Found <span x-text="trackOffer.source.where"></span><span
+                    x-show="trackOffer.found.published">, published <span x-text="fmt.date(trackOffer.found.published)"></span></span>.
+                  <a x-show="trackOffer.found.notes_url" :href="trackOffer.found.notes_url" target="_blank" rel="noopener noreferrer"
+                     x-text="trackOffer.source.kind === 'cask' ? 'Catalogue entry' : 'Release notes'"></a>
+                  <ul x-show="trackOffer.notes.length > 0">
+                    <template x-for="(n, i) in trackOffer.notes" :key="i"><li x-text="n"></li></template>
                   </ul>
                 </div>
-                <button class="primary" x-show="trackAvailable.get_url" :disabled="busy" @click="startUpdate(trackAvailable.get_url)"
-                        title="Download it, compare it with the version in Intune, then publish it"
-                        x-text="'Get ' + trackAvailable.found.version + '…'"></button>
+                <button class="primary" x-show="trackOffer.get_url" :disabled="busy" @click="startUpdate(trackOffer.get_url)"
+                        :title="trackFirst ? 'Download it and look at what it is, then publish it' : 'Download it, compare it with the version in Intune, then publish it'"
+                        x-text="'Get ' + trackOffer.found.version + '…'"></button>
               </div>
             </template>
 
@@ -884,6 +887,7 @@
                                     title="Take the update source out of the recipe">Stop watching</button>
                           </span>
                           <span class="warn-text small" x-show="trackStale" x-text="trackStale"></span>
+                          <template x-for="(n, i) in trackNotes" :key="i"><span class="muted small track-note" x-text="n"></span></template>
                         </span>
                       </template>
                       <template x-if="!detail.updates">

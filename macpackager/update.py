@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .project import Project, load_project
-from .sources import contents_primary
+from .sources import contents_build, contents_primary
 from .state import load_contents, load_download, load_state, load_update_check, save_contents, save_download
 from .util import PackagingError
 
@@ -39,6 +39,36 @@ def compare_versions(a: Optional[str], b: Optional[str]) -> Optional[int]:
     return -1 if na < nb else 1
 
 
+def _extends(long: Optional[str], short: Optional[str]) -> bool:
+    """Is `long` a longer form of `short`: the same numbers, and more (8.38.26343.13002 of 8.38)?"""
+    nl, ns = ([int(n) for n in re.findall(r"\d+", v or "")] for v in (long, short))
+    return bool(ns) and len(nl) > len(ns) and nl[:len(ns)] == ns
+
+
+def compare_offered(found: Optional[str], version: Optional[str], build=None) -> Optional[int]:
+    """compare_versions(found, version) for a version an update source names against an app's.
+
+    Some apps show a short version and keep the whole one as their build number: Rhino 8 says
+    8.38 (CFBundleShortVersionString) and 8.38.26343.13002 (CFBundleVersion), and the Homebrew
+    catalogue names the latter. By the numbers 8.38 is older than 8.38.26343.13002, so that
+    version was "available" for ever, also once the project had it. Where `found` is a longer
+    form of `version` and the app's build number is one too, the two long forms are compared.
+
+    build: the app's build number, or a function that gives it (only asked where it decides)."""
+    order = compare_versions(found, version)
+    if order != 1 or not _extends(found, version):
+        return order
+    if callable(build):
+        build = build()
+    if not build or not _extends(build, version):
+        return order                # a count of builds (112), or none: the short version is all there is
+    return 0 if _numbers_equal(found, build) else compare_versions(found, build)
+
+
+def _numbers_equal(a: str, b: str) -> bool:
+    return re.findall(r"\d+", a) == re.findall(r"\d+", b)
+
+
 @dataclass
 class UpdateCheck:
     installer: str                           # file name of the new installer
@@ -51,6 +81,8 @@ class UpdateCheck:
     current_from: Optional[str]              # intune (the package uploaded last) | installer (the project's) | None
     current_source: str                      # the installer the recipe names now
     relation: str = "unknown"                # newer | same | older | unknown
+    new_build: Optional[str] = None          # the build numbers (CFBundleVersion) of the two, where they are
+    current_build: Optional[str] = None      # what tells them apart: both show the same version
     version_pinned: Optional[str] = None     # the recipe's own `version:`, which follows the new installer
     new_signer: Optional[dict] = None        # {"team_id", "name"}: who signed it; None = unsigned or unknown
     feed: Optional[str] = None               # the update feed the new installer's app names, if any
@@ -80,6 +112,53 @@ def current_package(project: Project) -> tuple:
     if own_version:
         return own_version, own_bundle, "installer"
     return None, own_bundle, None
+
+
+def package_number(project: Project) -> bool:
+    """Is the version current_package() gives the installer package's own number, because no app
+    was found in the installer (sources.contents_primary's second choice)?
+
+    Vendors number their packages as they like: Foxit PDF Reader 2026.2.2 comes in a package
+    numbered 12.1. An update source names the app's version, so against it such a number says
+    little. False where it isn't known how the version came about (an imported app) and where
+    the recipe sets the version itself."""
+    if project.version:
+        return False
+    state = load_state(project)
+    app_id = project.intune.app_id if project.intune else None
+    if app_id and state.get("app_id") == app_id and state.get("version"):
+        history = state.get("history")
+        last = history[-1] if isinstance(history, list) and history else None
+        if not isinstance(last, dict) or last.get("content_version") != state.get("content_version"):
+            return False
+        return not last.get("bundles")
+    contents = load_contents(project)
+    return bool(contents) and contents.get("kind") == "pkg" and bool(contents.get("pkg_version")) \
+        and not any(str(i.get("path", "")).endswith(".app") for i in contents.get("items") or [])
+
+
+def current_build(project: Project) -> Optional[str]:
+    """The build number (CFBundleVersion) of the app whose version current_package() gives; None
+    if it has none or it isn't known.
+
+    For the package in Intune it is kept with the upload. An upload from before that was kept
+    has none on record: then the project's own installer tells, if the package in Intune was
+    built from it (nothing changed since: workflow.needs_upload, which may read the installer once)."""
+    state = load_state(project)
+    contents = load_contents(project)
+    own = contents_build(contents)[0]
+    app_id = project.intune.app_id if project.intune else None
+    if not (app_id and state.get("app_id") == app_id and state.get("version")):
+        return own
+    if "build" in state:
+        return str(state["build"]) if state.get("build") else None
+    if not own or contents_primary(contents)[1] != str(state["version"]):
+        return None
+    from .workflow import needs_upload
+    try:
+        return None if needs_upload(project, cached=True) else own
+    except (PackagingError, OSError):
+        return None
 
 
 def found_by_check(project: Project, download: Optional[dict]) -> Optional[dict]:
@@ -113,14 +192,33 @@ def check_update(project: Project, contents: dict, installer_name: str,
     recorded = state.get("signer") if where == "intune" else None
     check.current_signer = (recorded if isinstance(recorded, dict) else None) or (own or {}).get("signer") or None
     order = compare_versions(new_version, current_version)
-    check.relation = {1: "newer", 0: "same", -1: "older", None: "unknown"}[order]
     place = "in Intune" if where == "intune" else "in the project now"
-    if order == 0:
+    # The same version on both sides can be two builds of it (Rhino 8.38: 8.38.26343.13002 and a
+    # later one): where both build numbers are long forms of the version, they tell which is newer.
+    new_build = contents_build(contents)[0]
+    old_build = current_build(project) if order == 0 and new_build and _extends(new_build, new_version) else None
+    builds = bool(old_build) and _extends(old_build, current_version) and not _numbers_equal(new_build, old_build)
+    if builds:
+        check.new_build, check.current_build = new_build, old_build
+        order = compare_versions(new_build, old_build)
+    check.relation = {1: "newer", 0: "same", -1: "older", None: "unknown"}[order]
+    if builds and order == 1:
+        check.warnings.append(f"both show version {new_version}; this installer is a newer build of it ({new_build}) "
+                              f"than the one {place} ({old_build})"
+                              + (". Intune detects the app by the version it shows, so Macs that have the older "
+                                 "build already count as up to date" if app_id else ""))
+    elif order == 0:
         check.warnings.append(f"this installer has the same version as the one {place} ({current_version})"
                               + (": Publish uploads it again as a new content version" if app_id else ""))
     elif order == -1:
-        check.warnings.append(f"this installer ({new_version}) is older than the version {place} ({current_version})")
-    if new_bundle and current_bundle and new_bundle.lower() != current_bundle.lower():
+        check.warnings.append(f"this installer ({new_build if builds else new_version}) is older than the version {place} "
+                              f"({old_build if builds else current_version})")
+    if new_bundle and current_bundle and current_bundle.lower() == str(contents.get("pkg_identifier") or "").lower() \
+            and new_bundle.lower() != current_bundle.lower():
+        # the same package as before, in which no app was found then (sources._parse_package_info)
+        check.warnings.append(f"the package {place} is detected by the installer's package identifier ({current_bundle}), "
+                              f"because no app was found in it; this one is detected by its app ({new_bundle})")
+    elif new_bundle and current_bundle and new_bundle.lower() != current_bundle.lower():
         check.warnings.append(f"this looks like a different app: it is detected as {new_bundle}, the one {place} as "
                               f"{current_bundle}. Macs would get this one under the app's name in Intune")
     if not any(str(i.get("path", "")).endswith(".app") for i in contents.get("items") or []):

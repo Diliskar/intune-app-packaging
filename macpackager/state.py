@@ -110,8 +110,8 @@ def upload_entry(project: Project, result, content_version: str) -> dict:
     return {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "version": result.version,
             "content_version": content_version, "pkg": pkg.name, "size": pkg.stat().st_size,
             "sha256": file_sha256(pkg), "pkg_identifier": result.pkg_identifier,
-            "bundles": [{"bundle_id": b.bundle_id, "version": b.version, "install_path": b.install_path}
-                        for b in result.bundles],
+            "bundles": [{"bundle_id": b.bundle_id, "version": b.version, "build": b.build,
+                         "install_path": b.install_path} for b in result.bundles],
             "passthrough": bool(result.passthrough), "source": project.source.name}
 
 
@@ -177,6 +177,11 @@ def source_signature(source: Path) -> Optional[list]:
     return [source.name, st.st_size if source.is_file() else 0, st.st_mtime_ns]
 
 
+# Raised when sources.py finds more in an installer than it did before. 2: a pkg that names its
+# bundles only inside <bundle-version> (sources._parse_package_info).
+CONTENTS_READER = 2
+
+
 def save_contents(project: Project, contents: dict) -> None:
     """Keep sources.describe_contents() for this installer. `updated` (the last upload) is left alone."""
     sig = source_signature(project.source)
@@ -184,16 +189,23 @@ def save_contents(project: Project, contents: dict) -> None:
         return
     with _LOCK:
         state = load_state(project)
-        state["installer"] = {**contents, "sig": sig}
+        state["installer"] = {**contents, "sig": sig, "reader": CONTENTS_READER}
         _write(project, state)
 
 
 def load_contents(project: Project) -> Optional[dict]:
-    """The kept contents, or None if unknown or the installer file is another one by now."""
+    """The kept contents, or None if unknown or the installer file is another one by now.
+
+    Also None for a pkg in which an earlier reader found no app: it may have missed it (the
+    package's own version then stood in for the app's), so the installer is looked at again."""
     info = load_state(project).get("installer")
     if not isinstance(info, dict) or info.get("sig") != source_signature(project.source):
         return None
-    return {k: v for k, v in info.items() if k != "sig"}
+    missed = (info.get("kind") == "pkg" and info.get("reader") != CONTENTS_READER
+              and not any(str(i.get("path", "")).endswith(".app") for i in info.get("items") or []))
+    if missed:
+        return None
+    return {k: v for k, v in info.items() if k not in ("sig", "reader")}
 
 
 # -- the installer's download (download.py) ------------------------------------------------

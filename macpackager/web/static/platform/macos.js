@@ -275,6 +275,10 @@ function macosView() {
     // The check's answer in words (the templates only place them).
     get tracked() { return this.detail?.updates || null; },
     get trackAvailable() { return this.tracked?.state === "available" ? this.tracked : null; },
+    // What the note with "Get …" is shown for: a newer version, and any version while the project
+    // has no installer and nothing published (nothing to compare with: trackFirst).
+    get trackFirst() { return this.tracked?.unknown === "no_installer"; },
+    get trackOffer() { return this.trackAvailable || (this.trackFirst ? this.tracked : null); },
     get trackLine() {
       const u = this.tracked;
       if (!u) return "";
@@ -284,12 +288,19 @@ function macosView() {
         error: `could not be read (${u.error})`,
         available: `${v} is available`,
         staged: `${v} is in the project and not published yet`,
-        current: `up to date (it offers ${v})`,
-        unknown: `it offers ${v}; whether that is newer can't be told`,
+        current: u.same_file ? `nothing new to get (it names ${v})` : `up to date (it offers ${v})`,
+        unknown: { no_installer: `it offers ${v}; the project has no installer yet`,
+                   not_inspected: `it offers ${v}; the project's installer was not inspected yet`,
+                 }[u.unknown] || `it offers ${v}; whether that is newer can't be told`,
       }[u.state] || "";
     },
     get trackClass() {
       return { available: "ok-text", error: "warn-text" }[this.tracked?.state] || "";
+    },
+    // What the answer comes with when nothing is offered ("available" shows its notes in the note box).
+    get trackNotes() {
+      const u = this.tracked;
+      return u && !this.trackOffer ? (u.notes || []) : [];
     },
     // An earlier answer is shown although the last look failed.
     get trackStale() {
@@ -778,7 +789,7 @@ function macosView() {
       this.cancelUpdate();
       // The link field starts with the newer version an update check found, else with the recipe's
       // download link: a "latest" link serves the next version in the same place.
-      const offer = this.trackAvailable;
+      const offer = this.trackOffer;
       const link = typeof url === "string" && url ? url : null;
       this.updater = { step: "source", project: this.selected, error: null, upload: null, info: null, check: null,
                        url: link || offer?.get_url || this.detail.download?.url || "", link: null,

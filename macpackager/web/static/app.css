@@ -144,6 +144,8 @@ select { font: inherit; color: var(--text); background: var(--surface); border: 
 .cask-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .cask-results li { display: flex; gap: 12px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
 .cask-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.track-note { display: block; margin-top: 2px; }
+.track-note::first-letter { text-transform: uppercase; }
 .track-actions { display: inline-flex; gap: 6px; margin-left: 6px; vertical-align: middle; }
 .note.warn-note { background: color-mix(in srgb, var(--warn) 16%, var(--surface)); }
 .signin-reason { margin-bottom: 4px; font-weight: 600; }

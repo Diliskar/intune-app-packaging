@@ -13,12 +13,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from macpackager import cli, sources, tracker  # noqa: E402
+from macpackager import cli, sources, tracker, workflow  # noqa: E402
 from macpackager.project import load_project  # noqa: E402
 from macpackager.recipe_io import read_recipe, set_update_source  # noqa: E402
 from macpackager.scaffold import create_project, inspect_installer  # noqa: E402
-from macpackager.state import (load_download, load_state, load_update_check, save_contents, save_state,  # noqa: E402
-                               save_update_check)
+from macpackager.state import (load_download, load_state, load_update_check, package_fingerprint, save_contents,  # noqa: E402
+                               save_download, save_state, save_update_check)
 from macpackager.update import apply_update, check_update  # noqa: E402
 from macpackager.util import PackagingError  # noqa: E402
 
@@ -118,12 +118,12 @@ class FeedSiteTest(SiteCase):
             tracker.fetch_feed("http://example.com/appcast.xml")                     # never asked: not https
 
 
-def make_app(folder: Path, version="2.0.5", feed=None, name="Super App") -> Path:
+def make_app(folder: Path, version="2.0.5", feed=None, name="Super App", build=None) -> Path:
     app = folder / f"{name}.app"
     (app / "Contents" / "MacOS").mkdir(parents=True)
     (app / "Contents" / "MacOS" / name).write_text("#!/bin/sh\n")
     info = {"CFBundleIdentifier": BUNDLE, "CFBundleShortVersionString": version, "CFBundleExecutable": name,
-            "CFBundlePackageType": "APPL"}
+            "CFBundlePackageType": "APPL", **({"CFBundleVersion": build} if build else {})}
     if feed is not None:
         info["SUFeedURL"] = feed
     with (app / "Contents" / "Info.plist").open("wb") as fh:
@@ -248,6 +248,60 @@ class CheckTest(SiteCase):
         self.assertEqual((st["state"], st["current_from"]), ("available", "installer"))
         save_contents(project, contents("2.0.6"))
         self.assertEqual(tracker.status(project)["state"], "current")
+
+    def test_why_a_version_is_unknown(self):
+        offered = "https://dl.example.com/SuperApp-2.0.6.dmg"
+
+        def take(project, force=False):
+            with redirect_stdout(io.StringIO()) as out:
+                return cli._offered_update(project, force), out.getvalue()
+
+        # an installer that was never looked at: an inspection tells, no download needed
+        d = make_project(self.scratch / "projects", "fresh", extra=f"updates:\n  sparkle: {self.feed}\n")
+        project = load_project(d)
+        tracker.check(project)
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["unknown"], st["current_version"]), ("unknown", "not_inspected", None))
+        self.assertIn("the project's installer (src.pkg) was not inspected yet, so its version is not known", st["notes"][0])
+        self.assertEqual(tracker.summary(st), "127.0.0.1 offers 2.0.6; the project's installer was not inspected yet, so its "
+                                              "version is not known")
+        got, out = take(project)                              # `update` inspects it itself; this one is no pkg at all
+        self.assertIsNone(got)
+        self.assertIn("inspecting: src.pkg", out)
+        self.assertIn("warning:    the project's installer could not be inspected", out)
+        # no installer, nothing published: nothing to compare with, so what is offered is there to be fetched
+        project.source.unlink()
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["unknown"], st["get_url"], st["notes"]), ("unknown", "no_installer", offered, []))
+        self.assertEqual(tracker.summary(st), "127.0.0.1 offers 2.0.6; the project has no installer yet, and nothing in Intune "
+                                              "to compare it with")
+        self.assertEqual(take(project)[0], offered)           # before: only with --force
+        # ... and what bears on fetching it is said, as for a newer version
+        self.offer("2.0.6", url="http://dl.example.com/SuperApp-2.0.6.dmg")
+        tracker.check(project)
+        st = tracker.status(project)
+        self.assertEqual((st["unknown"], st["get_url"]), ("no_installer", None))
+        self.assertIn("not an https link", st["notes"][0])
+        self.assertIsNone(take(project)[0])
+        # two versions that don't say which is newer: a person decides (--force), as before
+        self.offer("2.0.6")
+        project = self.project()
+        save_state(project, version="nightly")
+        tracker.check(project)
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["unknown"]), ("unknown", "not_comparable"))
+        self.assertIn("nightly in Intune: can't tell which is newer", tracker.summary(st))
+        self.assertEqual((take(project)[0], take(project, force=True)[0]), (None, offered))
+        # so is an inspected installer that names no version
+        d = make_project(self.scratch / "projects", "bare", extra=f"updates:\n  sparkle: {self.feed}\n")
+        project = load_project(d)
+        save_contents(project, {"kind": "pkg", "inner": "src.pkg", "pkg_identifier": None, "pkg_version": None, "items": []})
+        tracker.check(project)
+        self.assertEqual(tracker.status(project)["unknown"], "not_comparable")
+        # and where the versions can be compared, nothing is said
+        save_state(self.project(), version="2.0.5")
+        st = tracker.status(self.project())
+        self.assertEqual((st["state"], st["unknown"]), ("available", None))
 
     def test_a_feed_that_can_not_be_read(self):
         project = self.project()
@@ -388,6 +442,46 @@ class UpdateWithFeedTest(SiteCase):
         self.assertIn("nothing to do", out)
         self.assertEqual([r for r in self.site.requests[requests:] if "/dl/" in r[1]], [])    # nothing was fetched
 
+    def test_cli_update_of_a_project_whose_version_is_not_known(self):
+        feed = f"{self.site.url}/appcast.xml"
+        link = f"{self.site.url}/dl/SuperApp-2.0.6.pkg"
+        self.serve_pkg("/dl/SuperApp-2.0.6.pkg", "2.0.6")
+        self.site.routes["/appcast.xml"] = {"body": appcast(item("2.0.6", url=link))}
+        fetched = lambda: len([r for r in self.site.requests if r == ("GET", "/dl/SuperApp-2.0.6.pkg")])    # noqa: E731
+        # no installer yet, nothing published: before, "the update source gave no version to take" unless --force
+        first = make_project(self.scratch / "projects", "first", extra=f"updates:\n  sparkle: {feed}\n")
+        (first / "src.pkg").unlink()
+        code, out = self.run_cli("check", str(first))
+        self.assertEqual([line.strip() for line in out.splitlines()], [
+            "first  127.0.0.1 offers 2.0.6; the project has no installer yet, and nothing in Intune to compare it with",
+            link, f"next: macpackager update {first}"])
+        code, out = self.run_cli("update", str(first))
+        self.assertEqual(code, 0, out)
+        self.assertIn("so far:     unknown", out)                                    # the comparison, as for any installer
+        self.assertIn("new:        2.0.6 (com.acme.superapp), unknown", out)
+        project = load_project(first)
+        self.assertEqual((project.source.name, project.source.exists(), fetched()), ("SuperApp-2.0.6.pkg", True, 1))
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["unknown"], st["current_from"]), ("current", None, "installer"))
+        # an installer that is there and was never looked at: `update` inspects it, then compares
+        there = make_project(self.scratch / "projects", "there", extra=f"updates:\n  sparkle: {feed}\n")
+        (there / "src.pkg").write_bytes(make_pkg(self.scratch / "old", "2.0.5").read_bytes())
+        self.assertEqual(tracker.status(load_project(there))["state"], "unchecked")
+        code, out = self.run_cli("update", str(there))
+        self.assertEqual(code, 0, out)
+        self.assertIn("inspecting: src.pkg (its version is not on record)", out)
+        self.assertIn("updates:    2.0.6 available (2.0.5 in the project), found at 127.0.0.1", out)
+        self.assertEqual((load_project(there).source.name, fetched()), ("SuperApp-2.0.6.pkg", 2))
+        # ... and fetches nothing when that is the version it has
+        same = make_project(self.scratch / "projects", "same", extra=f"updates:\n  sparkle: {feed}\n")
+        (same / "src.pkg").write_bytes(make_pkg(self.scratch / "new", "2.0.6").read_bytes())
+        code, out = self.run_cli("update", str(same))
+        self.assertEqual(code, 0, out)
+        self.assertIn("inspecting: src.pkg", out)
+        self.assertIn("up to date: 2.0.6 in the project", out)
+        self.assertIn("nothing to do", out)
+        self.assertEqual((load_project(same).source.name, fetched()), ("src.pkg", 2))
+
     def test_cli_init_and_update_find_the_feed(self):
         app = make_app(self.scratch / "apps", "2.0.5", feed=FEED)
         target = self.scratch / "made"
@@ -515,6 +609,185 @@ class CaskTest(CaskCase):
         record = tracker.check(load_project(d))
         self.assertIn("has no entry 'superapp' (any more)", record["error"])
         self.assertEqual(record["found"]["version"], "2.0.6")                         # what was found before is kept
+
+    def package_project(self, version="12.1", found="2026.2", link=None, name="demo"):
+        """A project whose package in Intune has the installer package's own number: no app was
+        found in the installer (Foxit PDF Reader 2026.2.2, in a package numbered 12.1)."""
+        self.serve(cask(version=found))
+        extra = "updates:\n  cask: superapp\n" + (f"download:\n  url: {link}\n" if link else "")
+        d = make_project(self.scratch / "projects", name, app_id=APP, extra=extra)
+        project = load_project(d)
+        save_state(project, app_id=APP, version=version, bundle_id="com.acme.pkg.superapp", content_version="6",
+                   history=[{"at": "2026-12-20T10:00:00+00:00", "version": version, "content_version": "6",
+                             "pkg": f"Demo-{version}.pkg", "pkg_identifier": "com.acme.pkg.superapp", "bundles": []}])
+        return project
+
+    def downloaded(self, project, url, **over):
+        source = project.source
+        save_download(project, {"url": url, "final_url": url, "name": source.name, "size": source.stat().st_size,
+                                "sha256": "cd" * 32, "etag": '"one"', "last_modified": None,
+                                "at": "2026-12-20T09:00:00+00:00", **over})
+
+    def test_a_packages_own_number_is_not_taken_at_its_word(self):
+        project = self.package_project()
+        tracker.check(project)
+        st = tracker.status(project)
+        # 12.1 against 2026.2: before, "2026.2 available" for ever
+        self.assertEqual((st["state"], st["current_version"], st["get_url"]), ("unknown", "12.1", "https://dl.example.com/SuperApp-2026.2.dmg"))
+        self.assertEqual(len(st["notes"]), 1)
+        self.assertIn("the version in Intune (12.1) is the installer package's own number, not the app's", st["notes"][0])
+        self.assertIn("numbered in another way than 2026.2", st["notes"][0])
+        self.assertIn("can't tell which is newer", tracker.summary(st))
+        # numbered alike: the offer stands, and says what it is worth
+        project = self.package_project(version="3.9", found="4.0", name="alike")
+        tracker.check(project)
+        st = tracker.status(project)
+        self.assertEqual(st["state"], "available")
+        self.assertIn("is the installer package's own number, not the app's: no app was found in the installer, so 4.0 "
+                      "need not be newer", st["notes"][-1])
+        # an app's version is taken at its word, as before
+        state = load_state(project)
+        save_state(project, history=[{**state["history"][0], "bundles": [{"bundle_id": BUNDLE, "version": "3.9"}]}])
+        st = tracker.status(project)
+        self.assertEqual((st["state"], [n for n in st["notes"] if "own number" in n]), ("available", []))
+        # ... and so is one of which it isn't known how it came about (an import), and one the recipe sets
+        project = self.package_project(name="imported")
+        tracker.check(project)
+        self.assertEqual(tracker.status(project)["state"], "unknown")
+        save_state(project, history=[])
+        self.assertEqual(tracker.status(project)["state"], "available")
+        project = self.package_project(name="pinned")
+        tracker.check(project)
+        project.recipe.write_text(project.recipe.read_text().replace("identifier:", "version: \"12.1\"\nidentifier:", 1))
+        self.assertEqual(tracker.status(load_project(project.base_dir))["state"], "available")
+
+    def test_before_the_first_publish_too(self):
+        self.serve(cask(version="2026.2"))
+        d = make_project(self.scratch / "projects", "fresh", extra="updates:\n  cask: superapp\n")
+        project = load_project(d)
+        save_contents(project, {"kind": "pkg", "inner": "src.pkg", "pkg_identifier": "com.acme.pkg.superapp",
+                                "pkg_version": "12.1", "items": []})
+        tracker.check(project)
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["current_from"]), ("unknown", "installer"))
+        self.assertIn("the version of the project (12.1) is the installer package's own number", st["notes"][0])
+        save_contents(project, contents("2026.1", kind="pkg"))                        # an app was found: its version counts
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["notes"][1:]), ("available", []))
+
+    def test_the_recipes_link_still_serves_the_file_the_project_has(self):
+        link = f"{self.site.url}/latest/SuperApp.pkg"
+        self.site.routes["/latest/SuperApp.pkg"] = {"body": b"fake vendor pkg", "headers": {"ETag": '"one"'}}
+        project = self.package_project(link=link)
+        # never downloaded from the link: the link is not asked, and nothing is known about it
+        record = tracker.check(project)
+        self.assertNotIn("link", record)
+        self.assertEqual((self.asked("/latest/SuperApp.pkg"), tracker.status(project)["state"]), (0, "unknown"))
+        # downloaded from it: the check asks what it serves now (no download)
+        self.downloaded(project, link)
+        record = tracker.check(project)
+        self.assertEqual((record["link"]["url"], record["link"]["etag"]), (link, '"one"'))
+        self.assertEqual(self.site.requests[-1], ("HEAD", "/latest/SuperApp.pkg"))
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["same_file"], st["get_from"]), ("current", True, "recipe"))
+        self.assertIn("the recipe's download link (127.0.0.1) still serves the file the project has (src.pkg, downloaded "
+                      "2026-12-20): there is nothing new to get", st["notes"][0])
+        self.assertIn("so it can't be compared with 2026.2", st["notes"][1])
+        self.assertEqual(tracker.summary(st), "nothing new to get: the project has the file that is offered (12.1 in Intune); "
+                                              "the Homebrew cask catalogue (superapp) names 2026.2")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertIs(cli._offered_update(project, force=False), False)           # `update` fetches nothing
+        self.assertIn("nothing to do", out.getvalue())
+        # the vendor put a new file behind the link: that is an offer again, whatever the numbers say
+        self.site.routes["/latest/SuperApp.pkg"]["headers"] = {"ETag": '"two"'}
+        self.assertEqual(tracker.status(project)["state"], "current")                 # not known before the next check
+        tracker.check(project)
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["get_url"]), ("available", link))
+        self.assertIn("the recipe's download link serves another file than the project has", st["notes"][-1])
+        # the record of a download is about the installer it fetched, not about another one
+        self.site.routes["/latest/SuperApp.pkg"]["headers"] = {"ETag": '"one"'}
+        tracker.check(project)
+        self.assertEqual(tracker.status(project)["state"], "current")
+        project.source.write_bytes(b"another installer, chosen as a file")
+        self.assertEqual(tracker.status(project)["state"], "unknown")
+
+    def test_the_installer_was_downloaded_from_the_link_that_is_offered(self):
+        project = self.package_project()
+        offered = "https://dl.example.com/SuperApp-2026.2.dmg"
+        self.downloaded(project, offered)
+        tracker.check(project)
+        self.assertEqual(tracker.status(project)["state"], "unknown")                 # not the file the catalogue lists
+        self.downloaded(project, offered, sha256="ab" * 32)
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["same_file"]), ("current", True))
+        self.assertIn("the link for 2026.2 serves the file the project has", st["notes"][0])
+        self.assertNotIn("link", load_update_check(project))                          # only the recipe's own link is asked
+
+    LONG = "8.38.26343.13002"            # Rhino 8: the app shows 8.38, this is its build number and what the catalogue names
+
+    def rhino(self, name="rhino", app_id=APP, found=None):
+        self.serve(cask(version=found or self.LONG))
+        d = make_project(self.scratch / "projects", name, app_id=app_id, extra="updates:\n  cask: superapp\n")
+        return load_project(d)
+
+    def test_the_app_shows_a_short_version_and_the_source_names_the_long_one(self):
+        self.assertEqual(inspect_installer(make_app(self.scratch / "made", "8.38", build=self.LONG))["contents"]["items"],
+                         [{"path": "/Applications/Super App.app", "bundle_id": BUNDLE, "version": "8.38", "build": self.LONG}])
+        project = self.rhino()
+        save_state(project, app_id=APP, version="8.38", build=self.LONG, bundle_id=BUNDLE, content_version="6")
+        tracker.check(project)
+        st = tracker.status(project)
+        # before: "8.38.26343.13002 available (8.38 in Intune)", also after it was fetched and published
+        self.assertEqual((st["state"], st["current_version"], st["notes"]), ("current", "8.38", []))
+        self.assertEqual(tracker.summary(st), f"up to date: 8.38 in Intune, the Homebrew cask catalogue (superapp) offers {self.LONG}")
+        with redirect_stdout(io.StringIO()):
+            self.assertIs(cli._offered_update(project, force=False), False)           # `update` fetches nothing
+        # a later build of 8.38, and the next version: offers
+        for newer in ("8.38.26400.1", "8.39.26350.1"):
+            self.serve(cask(version=newer))
+            tracker.check(project)
+            self.assertEqual(tracker.status(project)["state"], "available", newer)
+        # ... which "Get" put into the project: it only wants publishing, then it is what Intune has
+        save_contents(project, contents("8.39", build="8.39.26350.1"))
+        self.assertEqual(tracker.status(project)["state"], "staged")
+        save_state(project, version="8.39", build="8.39.26350.1")
+        self.assertEqual(tracker.status(project)["state"], "current")
+
+    def test_an_upload_from_before_build_numbers_were_kept(self):
+        project = self.rhino()
+        with mock.patch.object(workflow, "signing_identity", return_value=None):
+            save_state(project, app_id=APP, version="8.38", bundle_id=BUNDLE, content_version="6",
+                       fingerprint=package_fingerprint(project, None))
+            self.assertNotIn("build", load_state(project))
+            tracker.check(project)
+            # nothing is known of the installer's build number either: the offer stands, and says what to do
+            save_contents(project, contents("8.38"))
+            st = tracker.status(project)
+            self.assertEqual(st["state"], "available")
+            self.assertIn(f"{self.LONG} may be the long form of the version the project's installer shows (8.38): inspect "
+                          "the installer again", st["notes"][0])
+            # inspected: the package in Intune was built from this installer, so its build number is the installer's
+            save_contents(project, contents("8.38", build=self.LONG))
+            st = tracker.status(project)
+            self.assertEqual((st["state"], st["notes"]), ("current", []))
+            # another installer since the upload (a build fetched with Get): it is in the project, not in Intune
+            project.source.write_bytes(b"a newer build of 8.38")
+            save_contents(project, contents("8.38", build=self.LONG))
+            self.assertEqual(tracker.status(project)["state"], "staged")
+            save_contents(project, contents("8.38", build="8.38.26000.1"))           # ... or an older one
+            self.assertEqual(tracker.status(project)["state"], "available")
+
+    def test_the_long_form_before_the_first_publish(self):
+        project = self.rhino(name="fresh", app_id="")
+        tracker.check(project)
+        save_contents(project, contents("8.38", build=self.LONG))
+        st = tracker.status(project)
+        self.assertEqual((st["state"], st["current_from"]), ("current", "installer"))
+        save_contents(project, contents("8.38", build="8.38.26000.1"))
+        self.assertEqual(tracker.status(project)["state"], "available")
+        save_contents(project, contents("8.38", build="26343"))                       # a count of builds: no long form
+        self.assertEqual(tracker.status(project)["state"], "available")
 
     def test_the_catalogue_is_fetched_seldom_and_kept(self):
         font = cask("font-super", artifacts=[{"font": ["Super.ttf"]}])
@@ -718,6 +991,24 @@ class TrackerApiTest(SiteCase, WebBase):
         d = self.client.post(update, headers=H, json={"incoming_id": info["incoming_id"]}).json()
         self.assertEqual((d["recipe"].get("download"), d["download"]["url"], d["download"]["last"]["url"], d["updates"]["state"]),
                          (None, None, link, "staged"))
+
+    def test_a_project_without_an_installer_gets_what_is_offered(self):
+        self.serve_pkg("/dl/SuperApp-2.0.6.pkg", "2.0.6")
+        link = f"{self.site.url}/dl/SuperApp-2.0.6.pkg"
+        self.site.routes["/appcast.xml"] = {"body": appcast(item("2.0.6", url=link))}
+        d = make_project(self.projects, "first", extra=f"updates:\n  sparkle: {self.feed}\n")
+        (d / "src.pkg").unlink()
+        updates = self.client.post("/api/macos/projects/first/check", headers=H).json()["updates"]
+        self.assertEqual((updates["state"], updates["unknown"], updates["get_url"]), ("unknown", "no_installer", link))
+        self.assertEqual(self.by_name()["first"]["update"]["state"], "unknown")       # no flag in the list: nothing is "newer"
+        info = self.inspect({"url": link})
+        update = "/api/macos/projects/first/update"
+        check = self.client.post(update + "?dry_run=true", headers=H, json={"incoming_id": info["incoming_id"]}).json()
+        self.assertEqual((check["relation"], check["current_version"], check["new_version"], check["old_source"]["exists"]),
+                         ("unknown", None, "2.0.6", False))
+        got = self.client.post(update, headers=H, json={"incoming_id": info["incoming_id"]}).json()
+        self.assertEqual((got["recipe"]["source"], got["updates"]["state"], got["updates"]["unknown"]),
+                         ("source/SuperApp-2.0.6.pkg", "current", None))
 
     def test_contents_from_before_say_nothing_about_a_feed(self):
         project = load_project(self.dir)

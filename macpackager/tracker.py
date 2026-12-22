@@ -33,11 +33,11 @@ from pathlib import Path
 from typing import Iterable, List, Optional
 from urllib.parse import urljoin
 
-from .download import _open, _reason, check_url, host_of
+from .download import _open, _reason, check_url, host_of, probe, unchanged
 from .project import Project
-from .sources import contents_primary
-from .state import load_contents, load_state, load_update_check, save_update_check
-from .update import compare_versions, current_package
+from .sources import contents_build, contents_primary
+from .state import load_contents, load_download, load_state, load_update_check, save_update_check
+from .update import _extends, compare_offered, compare_versions, current_build, current_package, package_number
 from .util import PackagingError
 
 FEED_MAX = 8 * 1024 * 1024               # a feed is a list of versions, not a download
@@ -451,6 +451,14 @@ def check(project: Project, session=None) -> dict:
         last = load_update_check(project)
         if _same_source(project, last) and last.get("found"):
             record.update(found=last["found"], found_at=last.get("found_at") or last.get("at"))
+    link = project.download_url
+    if source.kind == "cask" and link and (load_download(project) or {}).get("url") == link:
+        # "Get" would fetch the recipe's own link (status): what it serves now tells, without a
+        # download, whether that is the file the project has (_has_the_file).
+        try:
+            record["link"] = {"url": link, **probe(link, session)}
+        except PackagingError:
+            pass                          # not known this time
     try:
         save_update_check(project, record)
     except OSError:
@@ -473,6 +481,48 @@ def due(project: Project, every: int = CHECK_EVERY) -> bool:
     return age < 0 or age >= every
 
 
+def _why_unknown(project: Project, current: Optional[str]) -> str:
+    """Why the offered version could not be compared (status: `unknown`)."""
+    if current or load_contents(project) is not None:
+        return "not_comparable"           # also an inspected installer that names no version
+    try:
+        return "not_inspected" if project.source.exists() else "no_installer"
+    except OSError:
+        return "no_installer"
+
+
+def _year_numbered(version: Optional[str]) -> bool:
+    """'2026.2' rather than '12.1': a version that starts with its year."""
+    numbers = _numbers(version)
+    return bool(numbers) and 1990 <= numbers[0] <= 2100
+
+
+def _has_the_file(project: Project, record: dict, out: dict) -> tuple:
+    """Is the project's installer the very file "Get" would fetch (out["get_url"])? (True, False or
+    None, the record of its download). None: that can't be told without a download.
+
+    The recipe's own link: by what it served when the check asked it (record["link"]). A link of
+    the source, which belongs to one version: yes if the installer was downloaded from it and is
+    the file the source describes (its checksum, else its size)."""
+    last = load_download(project)
+    if not last or not out["get_url"] or last.get("url") != out["get_url"]:
+        return None, None
+    try:                                   # the download on record has to be the installer of today
+        if last.get("name") != project.source.name or project.source.stat().st_size != last.get("size"):
+            return None, None
+    except OSError:
+        return None, None
+    if out["get_from"] == "recipe":
+        link = record.get("link")
+        if not isinstance(link, dict) or link.get("url") != out["get_url"]:
+            return None, last
+        return unchanged(link, last), last
+    found = out["found"]
+    if found.get("sha256"):
+        return (True if found["sha256"] == last.get("sha256") else None), last
+    return (True if found.get("size") and found["size"] == last.get("size") else None), last
+
+
 def status(project: Project, record: Optional[dict] = None) -> Optional[dict]:
     """What is known about a newer version, from the last check (no network). None: the recipe
     names no update source.
@@ -484,7 +534,16 @@ def status(project: Project, record: Optional[dict] = None) -> Optional[dict]:
                   than the project's installer)
       staged      that newer version is the project's installer already; it only wants publishing
       current     nothing newer
-      unknown     the versions can't be compared
+      unknown     the versions can't be compared. `unknown` says why:
+                    no_installer    the project has no installer and nothing published: there is
+                                    nothing to compare with, so what is offered can be fetched
+                                    ("Get", `update`) like an offer
+                    not_inspected   its installer was not looked at yet: an inspection tells
+                    not_comparable  two versions, and their numbers don't say which is newer
+    A version the source names in a longer form than the app shows is compared with the app's
+    build number (update.compare_offered).
+    A version that is only the installer package's own number (update.package_number) is not
+    taken at its word for "available": see _distrust.
     The comparison is made now, against what the project has now: after an update was published,
     the same record reads "current".
     """
@@ -509,27 +568,40 @@ def status(project: Project, record: Optional[dict] = None) -> Optional[dict]:
            # get_url: the installer "Get <version>" fetches. The catalogue's link is a pointer kept by
            # volunteers; a download link the recipe names itself is the user's own choice and wins.
            "get_url": None, "get_from": None,
-           "state": "unchecked", "notes": []}
+           "state": "unchecked", "unknown": None, "notes": []}
     found = record.get("found") if record else None
     if not isinstance(found, dict) or not found.get("version"):
         if out["error"]:
             out["state"] = "error"
         return out
     out.update(found=found, found_at=record.get("found_at") or record.get("at"))
-    order = compare_versions(str(found["version"]), current)
+    # Against the app's build number where the source names the version in its long form
+    # (update.compare_offered): 8.38.26343.13002 is not newer than a Rhino that shows 8.38.
+    offered = str(found["version"])
+    order = compare_offered(offered, current, lambda: current_build(project))
     if order is None:
-        out["state"] = "unknown"
+        out["state"], out["unknown"] = "unknown", _why_unknown(project, current)
+        if out["unknown"] == "not_inspected":
+            out["notes"].append(f"the project's installer ({project.source.name}) was not inspected yet, so its version is "
+                                "not known: inspect it (Source, Inspect the installer; `macpackager update` does it itself)")
     elif order <= 0:
         out["state"] = "current"
     else:
-        own = contents_primary(load_contents(project))[1]
-        staged = where == "intune" and own and compare_versions(own, str(found["version"])) in (0, 1)
+        contents = load_contents(project)
+        own = contents_primary(contents)[1]
+        own_build, looked = contents_build(contents)
+        staged = where == "intune" and own and compare_offered(offered, own, own_build) in (0, -1)
         out["state"] = "staged" if staged else "available"
+        if not staged and contents and not looked and _extends(offered, own):
+            # the installer was looked at before build numbers were kept
+            out["notes"].append(f"{offered} may be the long form of the version the project's installer shows ({own}): "
+                                "inspect the installer again (Source, Inspect the installer) to tell them apart")
     if cask and project.download_url:
         out.update(get_url=project.download_url, get_from="recipe")
     elif found.get("url"):
         out.update(get_url=found["url"], get_from=source.kind)
-    if out["state"] == "available":
+    doubt = _distrust(project, record, out) if out["state"] == "available" and package_number(project) else None
+    if out["state"] == "available" or out["unknown"] == "no_installer":     # what bears on fetching it
         if out["get_from"] == "recipe":
             out["notes"].append(f"the installer is fetched from the recipe's own download link ({host_of(project.download_url)}), "
                                 "not from the link the catalogue lists")
@@ -544,7 +616,41 @@ def status(project: Project, record: Optional[dict] = None) -> Optional[dict]:
         if found.get("minimum_os") and recipe_os and compare_versions(str(found["minimum_os"]), recipe_os) == 1:
             out["notes"].append(f"version {found['version']} needs macOS {found['minimum_os']} or later; the recipe's "
                                 f"minimum is {recipe_os} (Intune, Minimum OS)")
+        if doubt:
+            out["notes"].append(doubt)
     return out
+
+
+def _distrust(project: Project, record: dict, out: dict) -> Optional[str]:
+    """A newer version seems to be offered, but the project's version is the installer package's
+    own number, not an app's: say what can be said without taking that number at its word.
+
+    The project has the file "Get" would fetch: current (there is nothing to get, and the offer
+    would never go away). The recipe's link serves another file by now: the offer stands. Neither
+    is known, and the source counts by years where the package doesn't (or the other way round):
+    unknown. Otherwise the offer stands. Returns a note for an offer that stands."""
+    found, current = str(out["found"]["version"]), out["current_version"]
+    where = "in Intune" if out["current_from"] == "intune" else "of the project"
+    number = (f"the version {where} ({current}) is the installer package's own number, not the app's: no app was "
+              "found in the installer")
+    same, have = _has_the_file(project, record, out)
+    if same:
+        out["state"], out["same_file"] = "current", True
+        link = (f"the recipe's download link ({host_of(out['get_url'])}) still serves" if out["get_from"] == "recipe"
+                else f"the link for {found} serves")
+        out["notes"] += [f"{link} the file the project has ({have.get('name')}, downloaded "
+                         f"{str(have.get('at', ''))[:10]}): there is nothing new to get",
+                         f"{number}, so it can't be compared with {found}"]
+    elif same is False:
+        return (f"{number}, so it can't be compared with {found}; but the recipe's download link serves another file "
+                "than the project has")
+    elif _year_numbered(found) != _year_numbered(current):
+        out["state"] = "unknown"
+        out["notes"].append(f"{number}, and it is numbered in another way than {found}: which is newer can't be told. "
+                            "Compare them yourself; a newer installer can be chosen in Update…")
+    else:
+        return f"{number}, so {found} need not be newer"
+    return None
 
 
 def summary(st: Optional[dict]) -> str:
@@ -560,8 +666,13 @@ def summary(st: Optional[dict]) -> str:
         "error": f"{have}; {host} could not be asked: {st['error']}",
         "available": f"{found} available ({have}), found {st['source']['where']}",
         "staged": f"{found} is in the project and not published yet ({have})",
-        "current": f"up to date: {have}, {host} offers {found}",
-        "unknown": f"{host} offers {found}; {have}: can't tell which is newer",
+        "current": (f"nothing new to get: the project has the file that is offered ({have}); {host} names {found}"
+                    if st.get("same_file") else f"up to date: {have}, {host} offers {found}"),
+        "unknown": {"no_installer": f"{host} offers {found}; the project has no installer yet, and nothing in Intune to "
+                                    "compare it with",
+                    "not_inspected": f"{host} offers {found}; the project's installer was not inspected yet, so its "
+                                     "version is not known",
+                    }.get(st.get("unknown"), f"{host} offers {found}; {have}: can't tell which is newer"),
     }[st["state"]]
     if st["error"] and st["state"] != "error":
         text += f" (the last check failed: {st['error']}; this is the answer of {str(st['found_at'])[:10]})"
