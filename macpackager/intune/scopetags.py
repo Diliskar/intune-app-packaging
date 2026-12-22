@@ -3,7 +3,8 @@
 A recipe names them by id or by display name (`intune.scopeTags`). Setting them needs nothing
 beyond the permission to change apps, but reading the tenant's list (names) needs
 DeviceManagementRBAC.Read.All, which the app registration may not have. So that permission is
-optional: ids are then sent unchecked, and only a name can't be used.
+optional: ids are then sent unchecked, with a warning (Intune itself accepts an id that doesn't
+exist; tried against the tenant, 2026-12-22), and only a name can't be used.
 
 A recipe without scope tags leaves those of the app alone: they decide who may see the app,
 and an admin may have set them in the portal.
@@ -25,6 +26,7 @@ class ScopeTagCheck:
     ids: List[str] = field(default_factory=list)           # what is sent to Intune
     names: Dict[str, str] = field(default_factory=dict)    # id -> display name, where known
     errors: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
 
     def labels(self, ids: List[str]) -> str:
         return ", ".join(self.names.get(i) or ("Default" if i == DEFAULT_TAG else f"id {i}") for i in ids)
@@ -67,6 +69,10 @@ def check_scope_tags(graph: GraphClient, wanted: List[str]) -> ScopeTagCheck:
             result.errors.append(f"there is no scope tag {'with the id' if tag.isdigit() else 'named'} '{tag}' in Intune")
         elif found[0] not in result.ids:
             result.ids.append(found[0])
+    unchecked = [i for i in result.ids if known is None and i != DEFAULT_TAG]
+    if unchecked:
+        result.warnings.append(f"scope tag id {', '.join(unchecked)} could not be checked: {reason}. Intune accepts an "
+                               "id that doesn't exist without an error, so make sure it is the right one")
     return result
 
 

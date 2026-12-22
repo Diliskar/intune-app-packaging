@@ -263,6 +263,7 @@ def publish_plan(project: Project, graph=None, sign: Optional[bool] = None,
         from .intune.scopetags import check_scope_tags, same_tags
         tags = check_scope_tags(graph, settings.scope_tags)
         plan.errors += tags.errors
+        plan.warnings += tags.warnings
         plan.scope_tags = tags.labels(tags.ids)
         if settings.app_id:
             app = _read_live(project, graph, state, plan)

@@ -47,10 +47,10 @@ real sources (Rectangle's feed, formulae.brew.sh): TESTING.md section 16. Nothin
 to the tenant, no project in `projects/` was changed, and the user has not looked at it in
 their own browser yet.
 Session 10 (2026-12-22) built **scope tags in recipes** (`intune.scopeTags`, optional) and
-**Delete…** (a project's app deleted from Intune, the project kept). It is on the branch
-`feature/scope-tags-and-delete`, **not committed, merged or tried on a real app yet**.
-Confirmed by unit tests and in headless Chrome against the pretend Graph; read-only against the
-tenant only for what Graph answers (TESTING.md section 17).
+**Delete…** (a project's app deleted from Intune, the project kept). It is **merged into `main` and
+pushed** (from `feature/scope-tags-and-delete`) at the user's request. Confirmed by unit tests,
+in headless Chrome against the pretend Graph, and on a throwaway app in the tenant: tags set and
+changed by id, then the app deleted with **Delete…** in the page (TESTING.md section 17).
 **Next: the user's look at sessions 9 and 10, their own projects watched for real (see "Next", item 0),
 and the remaining tenant checks.**
 
@@ -416,6 +416,8 @@ logic in the API layer.
   asking for a scope nobody consented to would break every existing sign-in. Entra puts all
   consented scopes of Graph into the token, so granting it (and signing in again) should be
   enough; that is untried. The test tenant answers 403 without it (2026-12-22).
+- **Intune accepts a scope tag id that doesn't exist** (987654, on a throwaway app, 2026-12-22):
+  so an id that could not be looked up is a warning in the preview and the job log. Keep it.
 - **`roleScopeTagIds` is empty in a list answer**, like `largeIcon`: the test tenant lists `[]`
   for an app whose single GET says `["0"]`. No tag and `["0"]` (Default) count as the same.
 - **Delete sends the app id the user was shown**; the job refuses when the recipe names another
@@ -644,8 +646,8 @@ Alpine pitfalls hit in this session (keep in mind):
 
 ## Next
 
-- **Session 10, open:** publish a scope tag and use **Delete…** on a throwaway app in the test
-  tenant (TESTING.md section 17); the permission, if the user wants names. Not built: a delete on
+- **Session 10, open:** the user's own look; the permission `DeviceManagementRBAC.Read.All`, if
+  they want names (untried, TESTING.md section 17). Not built: a delete on
   the command line, and deleting the project folder along with the app (the user asked for a
   button for published apps; the folder is left alone).
 

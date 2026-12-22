@@ -262,8 +262,9 @@ intune:
 - The list replaces the app's scope tags. **Without `scopeTags`, publish leaves them alone:** a
   new app gets Intune's default, an existing app keeps what it has. To go back to only the
   default tag, name it: `["0"]`.
-- Names need an optional permission (see [Setup](#setup)); ids always work. An unknown tag stops
-  the publish before anything is changed.
+- Names need an optional permission (see [Setup](#setup)); ids always work. With
+  the permission, an unknown tag stops the publish before anything is changed. Without it, an id
+  can't be checked and publish warns: Intune accepts an id that doesn't exist without an error.
 
 ### Delete an app from Intune
 

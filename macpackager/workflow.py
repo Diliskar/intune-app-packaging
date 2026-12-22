@@ -95,15 +95,16 @@ def check_assignments(project: Project, graph, reporter: Reporter) -> List[str]:
     from .intune.scopetags import check_scope_tags
 
     errors, warnings = problems(check(graph, project.intune.assignments))
-    tag_errors = check_scope_tags(graph, project.intune.scope_tags).errors
+    tags = check_scope_tags(graph, project.intune.scope_tags)
+    warnings += tags.warnings
     for message in warnings:
         reporter.warn(message)
     if errors:
         raise PackagingError("the assignments can't be applied (nothing was changed in Intune):\n"
                              + "\n".join(f"- {e}" for e in errors))
-    if tag_errors:
+    if tags.errors:
         raise PackagingError("the scope tags can't be set (nothing was changed in Intune):\n"
-                             + "\n".join(f"- {e}" for e in tag_errors))
+                             + "\n".join(f"- {e}" for e in tags.errors))
     return warnings
 
 

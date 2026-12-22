@@ -118,7 +118,10 @@ class ScopeTagTest(Base):
         project = self.project(["2"])
         plan = publish_plan(project, g)
         self.assertEqual((plan.errors, plan.metadata[0]["after"]), ([], "id 2"))
-        workflow.publish_project(project, g)
+        self.assertTrue([w for w in plan.warnings if "scope tag id 2 could not be checked" in w])
+        result = workflow.publish_project(project, g)
+        self.assertTrue([w for w in result.warnings if "scope tag id 2 could not be checked" in w])
+        self.assertFalse([w for w in publish_plan(project, Graph()).warnings if "scope tag" in w])
         self.assertEqual(g.patched()[0]["roleScopeTagIds"], ["2"])
         data = read_recipe(project.base_dir)
         data["intune"]["scopeTags"] = ["Berlin"]

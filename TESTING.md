@@ -424,12 +424,15 @@ published to the tenant, and no project in `projects/` was changed.
 ## 17. Scope tags and Delete (session 10)
 
 Checked on 2026-12-22 by unit tests (`tests/test_scope_delete.py`) and in headless Chrome against
-the pretend Graph. The tenant was only read: apps answer `roleScopeTagIds`, the list of tags 403.
+the pretend Graph, and with the user's go-ahead on a throwaway app in the tenant (2 KB package,
+no assignments). Reading the list of tags answers 403 there (permission not granted).
 - [x] Page: an app with a tag imported, a second tag added, saved, previewed, published.
 - [x] Page: **Delete…**, Cancel, **Delete…** again: the app is gone, the project is unlinked.
-- [ ] A scope tag (by id) published to a throwaway app in the tenant, and read back in the portal.
+- [x] Tenant: created with tag `0`, changed to `1` and `2` by a metadata publish, each read back
+      through Graph. `987654` was accepted too: Intune does not check that the id exists.
 - [ ] `DeviceManagementRBAC.Read.All` granted, signed in again: the names appear in the editor.
-- [ ] That throwaway app deleted with **Delete…**; Publish afterwards creates a new one.
+- [x] Tenant: that app deleted with **Delete…** in the page (real server and sign-in); the other
+      three apps unchanged, the project *Not published*, the preview says *create*.
 
 ## If something fails
 Re-run the step with `-v` (CLI) or copy the Activity panel (web UI) and send the full output. The Graph error code and message

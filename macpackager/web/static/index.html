@@ -786,7 +786,7 @@
                     </div>
                     <datalist id="scope-tags"><template x-for="t in scopeTags.tags" :key="t.id"><option :value="t.displayName"></option></template></datalist>
                     <small>Which admins see the app in Intune. Without any here, a new app gets Intune's default and an existing app keeps the tags it has.</small>
-                    <small x-show="scopeTags.error">Names can't be shown: <span x-text="scopeTags.error"></span>. A tag's id works without it.</small></div>
+                    <small x-show="scopeTags.error">Names can't be shown: <span x-text="scopeTags.error"></span>. A tag's id works without it, but is not checked.</small></div>
                   <details class="more" :open="!!(draft.intune.developer || draft.intune.owner || draft.intune.notes || draft.intune.informationUrl || draft.intune.privacyUrl)">
                     <summary>More details</summary>
                     <div class="field-row">
