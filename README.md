@@ -50,7 +50,7 @@ Optional:
   the tenant's scope tags. Without it, a recipe can still name a scope tag by its id.
 - **Device code sign-in** (instead of, or in addition to, the browser): Authentication →
   *Allow public client flows* = **Yes**.
-- **Unattended use** (app-only, no user): add the same two permissions as **Application**
+- **Unattended use** (app-only, no user): add the same permissions as **Application**
   permissions, grant consent and create a client secret (see `MACPKG_CLIENT_SECRET` below).
 
 ### 3. Connect macpackager to the tenant
@@ -446,6 +446,8 @@ else the *Projects folder* setting, else `./projects` (see
   worth checking (older, same version, a different app), choose whether to copy it into the
   project and whether to delete the previous installer, then **Use this installer**. The
   Publish preview opens next. Nothing changes in Intune before you publish there.
+- **Delete…** deletes the project's app from Intune after a confirmation and keeps the project. See
+  [Delete an app from Intune](#delete-an-app-from-intune).
 - **A download link** works in place of a file in the wizard and in **Update…**: paste the
   https link to the `.dmg` or `.pkg` and press **Download**. The link is kept in the recipe and
   offered again at the next **Update…**. See
@@ -465,6 +467,8 @@ else the *Projects folder* setting, else `./projects` (see
   group holds (*12 users*, *dynamic device group*) and any problem from the check that
   Publish runs (see [Usage](#usage)). The Publish preview runs that check too: a group that
   can't be resolved stops it, a warning is shown with the assignment.
+- **Scope tags** (Edit, then Intune) are optional: pick a name, or type an id. See
+  [Scope tags](#scope-tags).
 - **+ New package:** choose or drop an installer, check the detected name, identifier,
   version and icon, create the project, then continue in the editor.
 - **Import from Intune…** lists the macOS PKG apps in the tenant (sign in first). An app that

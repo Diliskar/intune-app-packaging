@@ -399,6 +399,17 @@ symlinks and extended attributes a code signature needs, and finds the one `.app
 `.dmg` inside, at the top level or in the single folder that wraps everything. Files, uploads
 and links accept it. Other archives (`.tar.gz`, `.7z`) are not opened.
 
+## 6b. Scope tags and Delete (user's request 2026-12-22, session 10, done)
+
+- **Scope tags** are optional in a recipe (`intune.scopeTags`, names or ids). A recipe without
+  them leaves the app's tags alone, unlike scripts and assignments: tags decide which admins
+  see the app.
+- Names, and checking that an id exists, need `DeviceManagementRBAC.Read.All`. It is optional, so
+  existing app registrations keep working; an id that can't be checked is a warning, because
+  Intune accepts ids that don't exist.
+- **Delete…** deletes the app in Intune and keeps the project, unlinked. Not built: a delete on the
+  command line, and deleting the project folder with the app.
+
 ## 7. Roadmap
 
 | Phase | Scope |
@@ -407,6 +418,7 @@ and links accept it. Other archives (`.tar.gz`, `.7z`) are not opened.
 | 1b | Local web UI (FastAPI + Alpine.js, no build step): project list, wizard, live progress, group search. M0–M5 done (section 5). |
 | 2 | Import from Intune, publish preview, guided update, upload history (all done); rollback to be decided. |
 | 2a | Installer from a download link, update tracker (automatic checks while the page is open, updates approved by hand; the app's feed or the Homebrew cask catalogue), `.zip` installers: all done (section 6a). |
+| 2b | Scope tags in recipes (optional), **Delete…** for an app in Intune: done (section 6b). |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
 
