@@ -14,7 +14,7 @@ from .events import ProgressLike, Reporter, as_reporter
 from .project import Project
 from .state import (forget_app, history_with, import_warnings, load_state, package_fingerprint, package_fingerprint_cached,
                     save_contents, save_state, upload_entry)
-from .util import PackagingError
+from .util import Cancelled, PackagingError, no_longer_cancellable
 
 
 @dataclass
@@ -57,7 +57,10 @@ def build_project(project: Project, progress: ProgressLike = None, sign: Optiona
     reporter.stage("build", "start")
     try:
         result = build(project, out_dir or project.base_dir / "dist", keep_workdir=keep_workdir,
-                       sign_identity=signing_identity(project, sign))
+                       sign_identity=signing_identity(project, sign), progress=reporter)
+    except (Cancelled, KeyboardInterrupt):
+        reporter.stage("build", "cancelled")
+        raise
     except BaseException:
         reporter.stage("build", "failed")
         raise
@@ -145,6 +148,7 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
       Changing a description or an assignment must not need the installer again.
       (An imported project starts like this: importer.py.)
     - Otherwise: build, upload a new content version, then metadata + assignments.
+    - It can be cancelled (util.CancelToken) until the first change in Intune.
     """
     from .intune.macos import publish, update_metadata
     from .recipe_io import set_app_id
@@ -173,6 +177,7 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
             warnings.append(f"installer not found ({project.source}): the package can't be rebuilt, so only "
                             f"metadata and assignments are updated (version {state.get('version')} stays in Intune)")
             reporter.warn(warnings[-1])
+        no_longer_cancellable()
         reporter.stage("publish", "start")
         update_metadata(graph, project.intune, reporter)
         save_state(project, metadata_updated=True)
@@ -216,6 +221,7 @@ def publish_project(project: Project, graph, progress: ProgressLike = None, sign
         save_state(project, **values)
         saved["uploaded"] = app_id
 
+    no_longer_cancellable()         # what follows changes Intune, step by step: it runs to its end
     reporter.stage("publish", "start")
     try:
         app_id, cv_id = publish(graph, project.intune, result, reporter, on_created=on_created,

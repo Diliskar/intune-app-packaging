@@ -17,7 +17,7 @@ try:
 except ImportError:  # pragma: no cover
     TestClient = None
 
-from macpackager.util import PackagingError, log  # noqa: E402
+from macpackager.util import PackagingError, check_cancelled, log, no_longer_cancellable, run  # noqa: E402
 
 TOKEN = "test-token"
 BASE = "http://127.0.0.1:8765"
@@ -421,6 +421,49 @@ class WebTest(WebBase):
         self.assertTrue(b.wait(5))
         self.assertEqual((a.result, b.result), ({"n": 1}, {"n": 1}))
 
+    def test_cancel_a_running_and_a_queued_job(self):
+        jobs, started = self.app.state.ctx.jobs, threading.Event()
+
+        def slow(reporter):
+            started.set()
+            run(["/bin/sleep", "20"])
+
+        a = jobs.submit("build", "A", slow, can_cancel=True)
+        b = jobs.submit("build", "B", lambda r: self.fail("ran although it was cancelled"), can_cancel=True)
+        self.assertTrue(started.wait(5))
+        self.assertTrue(self.client.get(f"/api/jobs/{a.id}").json()["cancellable"])
+        for job in (b, a):
+            self.assertEqual(self.client.post(f"/api/jobs/{job.id}/cancel", headers=H).status_code, 200)
+            self.assertTrue(job.wait(5))
+            self.assertEqual((job.status, job.error, job.summary()["cancellable"]), ("cancelled", None, False))
+        self.assertIsNone(b.started)
+        self.assertEqual(self.client.post(f"/api/jobs/{a.id}/cancel", headers=H).status_code, 409)
+        self.assertEqual(self.client.post("/api/jobs/nope/cancel", headers=H).status_code, 404)
+        after = jobs.submit("build", "C", lambda r: 1)           # the worker goes on
+        self.assertTrue(after.wait(5))
+        self.assertEqual(after.status, "succeeded")
+
+    def test_a_job_past_the_point_of_no_return_is_not_cancelled(self):
+        jobs, closed, go = self.app.state.ctx.jobs, threading.Event(), threading.Event()
+
+        def work(reporter):
+            no_longer_cancellable()
+            closed.set()
+            go.wait(5)
+            check_cancelled()
+            return "done"
+
+        job = jobs.submit("publish", "P", work, can_cancel=True)
+        fixed = jobs.submit("delete", "D", lambda r: 1)         # a kind that can't be cancelled at all
+        self.assertTrue(closed.wait(5))
+        self.assertFalse(job.summary()["cancellable"])
+        for j in (job, fixed):
+            self.assertEqual(self.client.post(f"/api/jobs/{j.id}/cancel", headers=H).status_code, 409)
+        go.set()
+        self.assertTrue(job.wait(5))
+        self.assertEqual((job.status, job.result), ("succeeded", "done"))
+        self.assertIn(("cancellable", False), [(e["kind"], e.get("value")) for e in job.events_since(0)[0]])
+
     # -- settings -----------------------------------------------------------------------
     def test_settings(self):
         with mock.patch("macpackager.web.api_common.installer_identities",
@@ -606,7 +649,7 @@ class MacosApiTest(WebBase):
         make_project(self.projects, "broken", extra="bogus: [\n")
         (self.projects / "not-a-project").mkdir()
 
-    def fake_build(self, project, out_dir, keep_workdir=False, sign_identity=None):
+    def fake_build(self, project, out_dir, keep_workdir=False, sign_identity=None, progress=None):
         from macpackager.builder import BuildResult
         from macpackager.sources import BundleInfo
         out_dir.mkdir(parents=True, exist_ok=True)

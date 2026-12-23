@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from .project import Project
+from .util import check_cancelled
 
 STATE_FILE = ".macpackager-state.json"
 _CHUNK = 1024 * 1024
@@ -27,6 +28,7 @@ def _hash_path(h, path: Path) -> None:
     if path.is_file() and not path.is_symlink():
         with path.open("rb") as fh:
             for chunk in iter(lambda: fh.read(_CHUNK), b""):
+                check_cancelled()
                 h.update(chunk)
         return
     for dirpath, dirnames, filenames in os.walk(path):

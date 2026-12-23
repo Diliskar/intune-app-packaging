@@ -28,7 +28,7 @@ class Event:
     stage: Optional[str] = None     # task label, e.g. "encrypting" / "uploading"
     done: Optional[int] = None      # bytes done (progress events)
     total: Optional[int] = None     # bytes total (progress events)
-    status: Optional[str] = None    # stage events: "start" | "done" | "failed"
+    status: Optional[str] = None    # stage events: "start" | "done" | "failed" | "cancelled"
     level: Optional[str] = None     # log events: "warning" (default: a plain line)
     ts: float = field(default_factory=time.time)
 
@@ -98,7 +98,7 @@ class CliReporter(CallbackReporter):
 class _BarTask(Task):
     def __init__(self, label: str, total: int):
         super().__init__(label, total)
-        self._bar = ProgressBar(label.ljust(10), self.total)
+        self._bar = ProgressBar(label.ljust(11), self.total)
 
     def advance(self, n: int) -> None:
         super().advance(n)

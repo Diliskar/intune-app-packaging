@@ -614,6 +614,7 @@ def main(argv=None) -> int:
         log.error("error: %s", exc)
         return 1
     except KeyboardInterrupt:
+        log.error("cancelled")
         return 130
     return 0
 

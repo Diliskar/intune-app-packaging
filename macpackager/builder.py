@@ -17,15 +17,16 @@ import plistlib
 import re
 import shutil
 import stat
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
 
 from .config import installer_identities
+from .events import ProgressLike, Reporter, as_reporter
 from .project import Project
 from .sources import BundleInfo, SourceInfo, describe_contents, extract_app_icon, open_source
+from .steps import assemble, copy_file, deliver, ditto, pkgbuild, tree_size
 from .util import PackagingError, log, run
 
 
@@ -50,7 +51,7 @@ def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "package"
 
 
-def _copy(src: Path, dest: Path, root: Optional[Path] = None) -> None:
+def _copy(src: Path, dest: Path, reporter: Reporter, root: Optional[Path] = None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if root is not None:
         # Intermediate dirs (/Applications, /Library/...) map onto existing system
@@ -61,8 +62,7 @@ def _copy(src: Path, dest: Path, root: Optional[Path] = None) -> None:
             if d == root:
                 break
             d = d.parent
-    # ditto preserves symlinks, xattrs, resource forks and code signatures.
-    run(["/usr/bin/ditto", str(src), str(dest)])
+    ditto(src, dest, reporter)
 
 
 def _make_non_relocatable(root: Path, plist_path: Path) -> bool:
@@ -96,7 +96,7 @@ def _strip_quarantine(root: Path) -> None:
     quarantine flag; shipping it would trigger a Gatekeeper prompt on every Mac.
     """
     # xattr exits non-zero for files without the attribute; that's expected.
-    subprocess.run(["/usr/bin/xattr", "-dr", "com.apple.quarantine", str(root)], capture_output=True)
+    run(["/usr/bin/xattr", "-dr", "com.apple.quarantine", str(root)], check=False)
 
 
 def _stage_scripts(project: Project, scripts_dir: Path) -> bool:
@@ -111,27 +111,27 @@ def _stage_scripts(project: Project, scripts_dir: Path) -> bool:
     return found
 
 
-def _stage_files(project: Project, root: Path) -> None:
+def _stage_files(project: Project, root: Path, reporter: Reporter) -> None:
     for item in project.files:
         dest = root / item.dest.lstrip("/")
         log.info("adding %s -> %s", item.src.name, item.dest)
-        _copy(item.src, dest, root)
+        _copy(item.src, dest, reporter, root)
         if item.mode is not None:
             targets = [dest] if dest.is_file() else [Path(d) / f for d, _, fs in os.walk(dest) for f in fs]
             for t in targets:
                 t.chmod(item.mode)
 
 
-def _flatten_vendor_components(src: SourceInfo, out_dir: Path) -> List[Path]:
+def _flatten_vendor_components(src: SourceInfo, out_dir: Path, reporter: Reporter) -> List[Path]:
     """Turn the vendor's pkg into flat component pkgs that productbuild can combine."""
     if not src.is_distribution:
         dest = out_dir / src.path.name
-        shutil.copy2(src.path, dest)
+        copy_file(src.path, dest, reporter)
         return [dest]
     flattened = []
     for comp in src.expanded_components:
         dest = out_dir / comp.name
-        run(["/usr/sbin/pkgutil", "--flatten", str(comp), str(dest)])
+        assemble(["/usr/sbin/pkgutil", "--flatten", str(comp), str(dest)], tree_size(comp), reporter)
         flattened.append(dest)
     return flattened
 
@@ -147,8 +147,13 @@ def check_identity(identity: str) -> None:
 
 
 def build(project: Project, out_dir: Path, keep_workdir: bool = False,
-          sign_identity: Optional[str] = None) -> BuildResult:
-    """Build the project. sign_identity: Developer ID Installer identity, or None for unsigned."""
+          sign_identity: Optional[str] = None, progress: ProgressLike = None) -> BuildResult:
+    """Build the project. sign_identity: Developer ID Installer identity, or None for unsigned.
+
+    The package is made in a temporary folder and only then put into out_dir, so a build that
+    fails or is cancelled leaves an earlier package there as it was.
+    """
+    reporter = as_reporter(progress)
     if sign_identity:
         check_identity(sign_identity)
     out_dir = out_dir.expanduser().resolve()
@@ -156,10 +161,14 @@ def build(project: Project, out_dir: Path, keep_workdir: bool = False,
     work = Path(tempfile.mkdtemp(prefix="macpkg-build-"))
     log.debug("workdir %s", work)
     try:
-        with open_source(project.source, work, project.app_install_dir) as src:
-            result = _build(project, src, work, out_dir, sign_identity)
+        with open_source(project.source, work, project.app_install_dir, reporter) as src:
+            result = _build(project, src, work, sign_identity, reporter)
             result.contents = describe_contents(src)
-            return result
+        if result.icon_png:
+            result.icon_png = _deliver(result.icon_png, out_dir, reporter)
+        result.pkg_path = _deliver(result.pkg_path, out_dir, reporter)      # last: with it the build is done
+        log.info("built %s", result.pkg_path)
+        return result
     finally:
         if keep_workdir:
             log.info("kept workdir %s", work)
@@ -167,14 +176,21 @@ def build(project: Project, out_dir: Path, keep_workdir: bool = False,
             shutil.rmtree(work, ignore_errors=True)
 
 
-def _build(project: Project, src: SourceInfo, work: Path, out_dir: Path,
-           sign_identity: Optional[str]) -> BuildResult:
+def _deliver(built: Path, out_dir: Path, reporter: Reporter) -> Path:
+    dest = out_dir / built.name
+    deliver(built, dest, reporter)
+    return dest
+
+
+def _build(project: Project, src: SourceInfo, work: Path, sign_identity: Optional[str],
+           reporter: Reporter) -> BuildResult:
+    """Make the package (and the icon) in work/out."""
+    out_dir = work / "out"
+    out_dir.mkdir()
     top_apps = [b for b in src.bundles if b.is_top_level_app]
     primary = top_apps[0] if top_apps else None
     version = project.version or (primary.version if primary else None) or src.pkg_version or "1.0"
     out_pkg = out_dir / f"{_safe(project.name)}-{_safe(version)}.pkg"
-    if out_pkg.exists():
-        out_pkg.unlink()
 
     icon = None
     if src.kind == "app":
@@ -185,7 +201,7 @@ def _build(project: Project, src: SourceInfo, work: Path, out_dir: Path,
         log.info("no customisations: passing vendor pkg through unchanged")
         if sign_identity:
             log.info("not re-signing: the vendor signature is kept")
-        shutil.copy2(src.path, out_pkg)
+        copy_file(src.path, out_pkg, reporter)
         return BuildResult(out_pkg, version, top_apps, src.pkg_identifier or project.identifier,
                            passthrough=True, icon_png=icon)
 
@@ -195,14 +211,14 @@ def _build(project: Project, src: SourceInfo, work: Path, out_dir: Path,
 
     # 2. Vendor components first, so our files/scripts land on top of them.
     if src.kind == "pkg":
-        components += _flatten_vendor_components(src, components_dir)
+        components += _flatten_vendor_components(src, components_dir, reporter)
 
     # 3. Our component: app payload + extra files + scripts.
     root = work / "root"
     root.mkdir()
     if src.kind == "app":
-        _copy(src.path, root / project.app_install_dir.lstrip("/") / src.path.name, root)
-    _stage_files(project, root)
+        _copy(src.path, root / project.app_install_dir.lstrip("/") / src.path.name, reporter, root)
+    _stage_files(project, root, reporter)
     _strip_quarantine(root)
     has_scripts = _stage_scripts(project, work / "scripts")
     has_payload = any(root.iterdir())
@@ -219,7 +235,7 @@ def _build(project: Project, src: SourceInfo, work: Path, out_dir: Path,
             cmd += ["--nopayload"]
         if has_scripts:
             cmd += ["--scripts", str(work / "scripts")]
-        run(cmd + [str(comp_pkg)])
+        pkgbuild(cmd + [str(comp_pkg)], root if has_payload else None, reporter)
         components.append(comp_pkg)
 
     # 4. Wrap everything in a distribution archive.
@@ -232,9 +248,8 @@ def _build(project: Project, src: SourceInfo, work: Path, out_dir: Path,
     cmd = ["/usr/bin/productbuild", "--distribution", str(dist), "--package-path", str(components_dir)]
     if sign_identity:
         cmd += ["--sign", sign_identity]
-    run(cmd + [str(out_pkg)])
+    assemble(cmd + [str(out_pkg)], tree_size(components_dir), reporter)
     out_pkg.chmod(out_pkg.stat().st_mode | stat.S_IRGRP | stat.S_IROTH)
 
-    log.info("built %s", out_pkg)
     return BuildResult(out_pkg, version, top_apps, project.identifier,
                        icon_png=icon, components=[c.name for c in components], signed_by=sign_identity)

@@ -317,7 +317,7 @@ def build_project(name: str, body: BuildIn = BuildIn(), ctx: WebContext = Depend
         project = load_project(d)
         return build_dict(workflow.build_project(project, reporter, sign=body.sign))
 
-    return ctx.jobs.submit("build", f"Build {name}", run, project=name).summary()
+    return ctx.jobs.submit("build", f"Build {name}", run, project=name, can_cancel=True).summary()
 
 
 @router.post("/projects/{name}/publish")
@@ -338,7 +338,7 @@ def publish_project(name: str, body: PublishIn = PublishIn(), ctx: WebContext = 
                                        on_build=lambda r: reporter.emit("build_result", **build_dict(r)))
         return {**res.to_dict(), "portal_url": portal_url(res.app_id)}
 
-    return ctx.jobs.submit("publish", f"Publish {name}", run, project=name).summary()
+    return ctx.jobs.submit("publish", f"Publish {name}", run, project=name, can_cancel=True).summary()
 
 
 class DeleteIn(BaseModel):

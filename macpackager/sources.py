@@ -16,7 +16,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterator, List, Optional
 
-from .util import PackagingError, log, run
+from .events import Reporter
+from .steps import tracked_run
+from .util import PackagingError, check_cancelled, log, run
 
 
 @dataclass
@@ -225,11 +227,13 @@ def _parse_package_info(package_info: Path) -> tuple:
     return identifier, version, bundles
 
 
-def inspect_pkg(pkg: Path, workdir: Path) -> SourceInfo:
+def inspect_pkg(pkg: Path, workdir: Path, reporter: Optional[Reporter] = None) -> SourceInfo:
     expanded = workdir / "expanded"
     if expanded.exists():
         shutil.rmtree(expanded)
-    run(["/usr/sbin/pkgutil", "--expand", str(pkg), str(expanded)])
+    size = pkg.stat().st_size if pkg.is_file() else 0
+    tracked_run(["/usr/sbin/pkgutil", "--expand", str(pkg), str(expanded)], reporter or Reporter(), "unpacking", size,
+                lambda written: written / max(size, 1))
 
     info = SourceInfo(kind="pkg", path=pkg)
     distribution = expanded / "Distribution"
@@ -262,16 +266,18 @@ def inspect_pkg(pkg: Path, workdir: Path) -> SourceInfo:
 def mounted_dmg(dmg: Path) -> Iterator[Path]:
     mountpoint = Path(tempfile.mkdtemp(prefix="macpkg-dmg-"))
     # "Y" answers the license agreement prompt some vendor DMGs show.
+    # Not stopped half-way by a cancel: the image could stay mounted.
     run(
         ["/usr/bin/hdiutil", "attach", str(dmg), "-nobrowse", "-readonly", "-noverify",
          "-noautoopen", "-mountpoint", str(mountpoint)],
-        input=b"Y\n",
+        input=b"Y\n", interruptible=False,
     )
     try:
+        check_cancelled()
         yield mountpoint
     finally:
         try:
-            run(["/usr/bin/hdiutil", "detach", str(mountpoint), "-force"])
+            run(["/usr/bin/hdiutil", "detach", str(mountpoint), "-force"], interruptible=False)
         except PackagingError as exc:  # pragma: no cover
             log.warning("could not detach %s: %s", mountpoint, exc)
         shutil.rmtree(mountpoint, ignore_errors=True)
@@ -300,9 +306,9 @@ ZIP_MAX_BYTES = 20 * 1024 ** 3          # unpacked; far above any installer, far
 ZIP_MAX_ENTRIES = 500_000
 
 
-def _check_zip(archive: Path) -> None:
+def _check_zip(archive: Path) -> int:
     """Refuse what is no zip archive, one that asks for a password, one whose entries would land
-    outside the folder it is unpacked into, and one that claims an absurd size."""
+    outside the folder it is unpacked into, and one that claims an absurd size. Returns that size."""
     import zipfile
     try:
         with zipfile.ZipFile(archive) as zf:
@@ -317,19 +323,22 @@ def _check_zip(archive: Path) -> None:
         if entry.flag_bits & 0x1:
             raise PackagingError(f"{archive.name} is protected with a password: unpack it yourself and choose "
                                  "the app or pkg that is inside")
-    if len(entries) > ZIP_MAX_ENTRIES or sum(e.file_size for e in entries) > ZIP_MAX_BYTES:
+    size = sum(e.file_size for e in entries)
+    if len(entries) > ZIP_MAX_ENTRIES or size > ZIP_MAX_BYTES:
         raise PackagingError(f"{archive.name} is not unpacked: it would take more than "
                              f"{ZIP_MAX_BYTES // 1024 ** 3} GB or {ZIP_MAX_ENTRIES} files")
+    return size
 
 
-def unpack_zip(archive: Path, dest: Path) -> Path:
+def unpack_zip(archive: Path, dest: Path, reporter: Optional[Reporter] = None) -> Path:
     """Unpack a .zip into `dest` (made new). ditto, not Python's zipfile: an app needs its symlinks,
     its executable bits and its extended attributes back, or its code signature is broken."""
-    _check_zip(archive)
+    size = _check_zip(archive)
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
-    run(["/usr/bin/ditto", "-x", "-k", str(archive), str(dest)])
+    tracked_run(["/usr/bin/ditto", "-x", "-k", str(archive), str(dest)], reporter or Reporter(), "unpacking", size,
+                lambda written: written / max(size, 1))
     return dest
 
 
@@ -356,7 +365,8 @@ def _find_installer_in_folder(folder: Path, archive_name: str, depth: int = 0) -
 # --------------------------------------------------------------------- entry
 
 @contextlib.contextmanager
-def open_source(source: Path, workdir: Path, app_install_dir: str = "/Applications") -> Iterator[SourceInfo]:
+def open_source(source: Path, workdir: Path, app_install_dir: str = "/Applications",
+                reporter: Optional[Reporter] = None) -> Iterator[SourceInfo]:
     """Open a .dmg/.app/.pkg, or a .zip that holds one, and yield its SourceInfo.
 
     For DMGs the image stays mounted until the context exits; a .zip is unpacked into `workdir`,
@@ -371,19 +381,19 @@ def open_source(source: Path, workdir: Path, app_install_dir: str = "/Applicatio
         with mounted_dmg(source) as volume:
             inner = _find_installer_in_volume(volume)
             log.info("found %s in %s", inner.name, source.name)
-            with open_source(inner, workdir, app_install_dir) as info:
+            with open_source(inner, workdir, app_install_dir, reporter) as info:
                 yield info
     elif suffix == ".app":
         yield SourceInfo(kind="app", path=source, bundles=[read_app(source, app_install_dir)],
                          signer=read_signer(source), feed_url=read_feed_url(source))
     elif suffix in (".pkg", ".mpkg"):
-        yield inspect_pkg(source, workdir)
+        yield inspect_pkg(source, workdir, reporter)
     elif suffix == ".zip":
         if workdir.resolve() in source.parents:
             raise PackagingError(f"{source.name}: an archive inside an archive is not unpacked")
-        inner = _find_installer_in_folder(unpack_zip(source, workdir / "unzipped"), source.name)
+        inner = _find_installer_in_folder(unpack_zip(source, workdir / "unzipped", reporter), source.name)
         log.info("found %s in %s", inner.name, source.name)
-        with open_source(inner, workdir, app_install_dir) as info:
+        with open_source(inner, workdir, app_install_dir, reporter) as info:
             yield info
     else:
         raise PackagingError(f"unsupported source type: {source.name} (expected .dmg, .app, .pkg or .zip)")

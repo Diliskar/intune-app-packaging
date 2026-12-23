@@ -35,7 +35,7 @@ const fmt = {
 };
 
 // Must match API_VERSION in web/api_common.py (see there).
-const EXPECTED_API_VERSION = 13;
+const EXPECTED_API_VERSION = 14;
 
 // Tiny event bus so platform modules can react to finished jobs / sign-in changes.
 const bus = new EventTarget();
@@ -288,6 +288,8 @@ document.addEventListener("alpine:init", () => {
         progress: (e) => this._progress(e),
         stage: (e) => this._stage(e),
         status: (e) => this._status(e),
+        cancelling: () => { this.job.cancelling = true; this._line("cancelling…", "muted"); },
+        cancellable: (e) => { this.job.cancellable = e.value; },
         device_code: (e) => { this.deviceCode = { ...e, deadline: e.expires_in ? e.ts + e.expires_in : null }; this.browserSignin = null; },
         browser_signin: (e) => { this.browserSignin = { ...e, deadline: e.timeout ? e.ts + e.timeout : null }; this.deviceCode = null; },
         signin_end: () => {
@@ -394,11 +396,26 @@ document.addEventListener("alpine:init", () => {
       if (e.error) { this.job.error = e.error; this._line(`error: ${e.error}`, "error", e.ts); }
       if (e.result) this.job.result = e.result;
       if (e.status === "running") this._line(`▶ ${this.job.title}`, "muted", e.ts);
+      if (e.status === "cancelled") this._line("■ cancelled", "muted", e.ts);
       if (e.status === "succeeded") this._line("✓ done", "ok", e.ts);
       if (e.status === "failed" && this.job.kind !== "signin") Alpine.store("toast").error(`${this.job.title} failed: ${e.error}`);
     },
     eta(t) { return t.rate > 0 && !t.finished ? fmt.duration((t.total - t.done) / t.rate) : ""; },
     get running() { return this.job && (this.job.status === "running" || this.job.status === "queued"); },
+    // A build can be stopped at any time, a publish until it starts to change Intune.
+    get canCancel() { return !!(this.running && this.job.cancellable); },
+    async cancel() {
+      const job = this.job;
+      if (!this.canCancel || job.cancelling) return;
+      job.cancelling = true;
+      try {
+        await api.post(`/api/jobs/${encodeURIComponent(job.id)}/cancel`);
+      } catch (e) {
+        job.cancelling = false;
+        // Too late: the log shows how the job goes on or ended.
+        Alpine.store("toast").show(`Not cancelled: ${e.message}`, "warn");
+      }
+    },
     async loadRecent() {
       try { this.recent = (await api.get("/api/jobs")).slice(0, 15); } catch { /* ignore */ }
     },

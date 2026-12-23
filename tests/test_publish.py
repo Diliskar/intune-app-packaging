@@ -16,7 +16,7 @@ from macpackager.intune.graph import GraphError  # noqa: E402
 from macpackager.project import Assignment, load_project  # noqa: E402
 from macpackager.sources import BundleInfo  # noqa: E402
 from macpackager.state import load_state, package_fingerprint, save_state  # noqa: E402
-from macpackager.util import PackagingError  # noqa: E402
+from macpackager.util import Cancelled, CancelToken, PackagingError, cancellable  # noqa: E402
 
 APP = "3f0f2c6f-2d77-4d07-9f2a-09128b965c22"
 
@@ -216,6 +216,26 @@ class PublishTest(unittest.TestCase):
             workflow.publish_project(load_project(d), g, progress=lambda m: None)
         self.assertEqual(asked, ["/deviceAppManagement/mobileApps/new-app/assignments"])
         self.assertFalse(any(p.endswith("/assign") for p, _ in bodies))     # it has none: nothing to remove
+
+    def test_cancel_works_until_intune_is_changed(self, _put):
+        project = load_project(project_dir(self.tmp))
+        g, token = FakeGraph(), CancelToken()
+
+        def cancelled_at_the_end(project, out_dir, **kw):       # the package is built, nothing is uploaded yet
+            token.cancel()
+            return fake_build(self.tmp)
+
+        with mock.patch.object(workflow, "build", side_effect=cancelled_at_the_end), cancellable(token), \
+                self.assertRaises(Cancelled):
+            workflow.publish_project(project, g, progress=lambda m: None)
+        self.assertEqual(g.names(), [])
+        self.assertNotIn("content_version", load_state(project))
+
+        token, late = CancelToken(), []                         # once it changes Intune, it runs to its end
+        g.post = lambda path, body, post=g.post: (late.append(token.cancel()), post(path, body))[1]
+        with mock.patch.object(workflow, "build", return_value=fake_build(self.tmp)), cancellable(token):
+            self.assertTrue(workflow.publish_project(project, g, progress=lambda m: None).uploaded)
+        self.assertEqual(set(late), {False})
 
     def test_every_upload_is_kept_in_the_history(self, _put):
         import hashlib

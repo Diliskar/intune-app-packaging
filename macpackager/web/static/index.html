@@ -1300,6 +1300,8 @@
           <span x-text="$store.console.job.title"></span>
           <span class="pill" :class="{succeeded: 'ok', failed: 'err', lost: 'err'}[$store.console.job.status] || ''" x-text="$store.console.job.status"></span>
           <span class="pill warn" x-show="$store.console.reconnecting" title="The live log was interrupted; it continues where it stopped">reconnecting…</span>
+          <button class="small" x-show="$store.console.canCancel" :disabled="$store.console.job.cancelling === true" @click="$store.console.cancel()"
+                  title="Stop this job. Nothing has been changed in Intune yet." x-text="$store.console.job.cancelling ? 'Cancelling…' : 'Cancel'"></button>
         </span>
       </template>
     </div>
@@ -1314,7 +1316,7 @@
       <div class="task">
         <div class="task-label"><span x-text="t.stage"></span>
           <span class="muted small" x-text="fmt.bytes(t.done) + ' / ' + fmt.bytes(t.total)"></span>
-          <span class="muted small" x-text="t.finished ? fmt.duration(t.elapsed) : (fmt.bytes(t.rate) + '/s · ETA ' + $store.console.eta(t))"></span>
+          <span class="muted small" x-text="t.finished ? fmt.duration(t.elapsed) : ($store.console.running ? fmt.bytes(t.rate) + '/s · ETA ' + $store.console.eta(t) : 'stopped')"></span>
           <span class="task-pct" x-text="fmt.pct(t.done, t.total) + '%'"></span></div>
         <div class="bar"><div class="bar-fill" :class="{ done: t.finished }" :style="`width: ${fmt.pct(t.done, t.total)}%`"></div></div>
       </div>

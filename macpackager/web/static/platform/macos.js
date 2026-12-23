@@ -580,6 +580,8 @@ function macosView() {
           : "The app was no longer in Intune. The project is not linked to it any more.", "ok", 7000);
       } else if (job.status === "succeeded" && job.kind === "build" && job.result) {
         Alpine.store("toast").show(`Built ${job.result.pkg}`, "ok");
+      } else if (job.status === "cancelled") {
+        Alpine.store("toast").show(job.kind === "publish" ? "Publish cancelled. Nothing was changed in Intune." : "Build cancelled");
       }
     },
     async viewScript(which, title) {

@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api")
 # Bump when the API changes in a way the frontend depends on. The page compares it with
 # its own EXPECTED_API_VERSION: static files are re-read on every request, Python code
 # only on restart, so after an update the page can be newer than the running server.
-API_VERSION = 13
+API_VERSION = 14
 
 PLATFORMS = [
     {"id": "macos", "label": "macOS", "enabled": True},
@@ -149,6 +149,19 @@ def get_job(job_id: str, ctx: WebContext = Depends(get_ctx)):
     job = _job(ctx, job_id)
     events, _ = job.events_since(0)
     return {**job.summary(), "events": events}
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, ctx: WebContext = Depends(get_ctx)):
+    """Stop a build, or a publish that has not changed anything in Intune yet."""
+    job = _job(ctx, job_id)
+    if not ctx.jobs.cancel(job):
+        if job.status in TERMINAL:
+            raise HTTPException(409, "the job has already finished")
+        raise HTTPException(409, "this job can't be cancelled (any more)")
+    if ctx.jobs.current() is job:
+        ctx.auth.cancel_signin(queued=False)     # it may be waiting for the user to sign in
+    return job.summary()
 
 
 @router.get("/jobs/{job_id}/events")

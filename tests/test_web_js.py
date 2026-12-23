@@ -1387,6 +1387,37 @@ const failed = async (promise) => {{ try {{ await promise; return null; }} catch
         self.assertEqual(r["finished"], {"status": "succeeded", "events": ["job-finished"]})
         self.assertEqual(r["lost"], {"status": "lost", "running": False, "events": ["job-finished"], "last": ["error", "error"]})
 
+    def test_cancel(self):
+        r = self.run_js("""
+  const job = { id: "j1", kind: "publish", title: "Publish demo", project: "demo", status: "running", cancellable: true, cancelling: false };
+  const posts = () => requests.filter((q) => q[0] === "POST").map((q) => q[1]);
+  con.follow({ ...job, id: "j0", kind: "signin", cancellable: false });
+  const signin = con.canCancel;
+  con.follow(job);
+  const offered = con.canCancel;
+  routes["/api/jobs/j1/cancel"] = { status: 200, body: job };
+  await con.cancel();
+  await con.cancel();                                         // a second click asks nothing
+  const asked = { posts: posts(), cancelling: con.job.cancelling };
+  sources[1].fire("status", { status: "cancelled", ts: 2 });
+  sources[1].handlers.end({});
+  const ended = { status: con.job.status, running: !!con.running, can: con.canCancel, error: con.job.error || null, toasts: toasts(), events: [...events] };
+
+  // the publish has begun to change Intune: no Cancel, and a click that was under way is told so
+  con.follow({ ...job, id: "j2" });
+  routes["/api/jobs/j2/cancel"] = { status: 409, body: { detail: "this job can't be cancelled (any more)" } };
+  await con.cancel();
+  const late = { cancelling: con.job.cancelling, toasts: toasts() };
+  sources[2].fire("cancellable", { value: false });
+  return { signin, offered, asked, ended, late, closed: con.canCancel };
+""")
+        self.assertEqual((r["signin"], r["offered"], r["closed"]), (False, True, False))
+        self.assertEqual(r["asked"], {"posts": ["/api/jobs/j1/cancel"], "cancelling": True})
+        self.assertEqual(r["ended"], {"status": "cancelled", "running": False, "can": False, "error": None, "toasts": [],
+                                      "events": ["job-finished"]})
+        self.assertEqual(r["late"], {"cancelling": False,
+                                     "toasts": [["warn", "Not cancelled: this job can't be cancelled (any more)"]]})
+
     def test_a_stream_that_keeps_failing_is_given_up(self):
         r = self.run_js("""
   const job = { id: "j1", kind: "build", title: "Build demo", project: "demo", status: "running" };

@@ -51,6 +51,9 @@ Session 10 (2026-12-22) built **scope tags in recipes** (`intune.scopeTags`, opt
 pushed** (from `feature/scope-tags-and-delete`) at the user's request. Confirmed by unit tests,
 in headless Chrome against the pretend Graph, and on a throwaway app in the tenant: tags set and
 changed by id, then the app deleted with **Delete…** in the page (TESTING.md section 17).
+Session 11 (2026-12-23) built **progress bars for the build** and **Cancel** for builds (user's
+requests), merged into `main` (from `feature/build-progress-and-cancel`). Confirmed by unit tests, on the command line with
+a 1.2 GB app, and in headless Chrome; not tried with a real publish to the tenant.
 **Next: the user's look at sessions 9 and 10, their own projects watched for real (see "Next", item 0),
 and the remaining tenant checks.**
 
@@ -212,7 +215,7 @@ Plan, decisions and milestones: `PLAN.md` section 5.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 303 tests, ~60 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 317 tests, ~70 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -224,6 +227,8 @@ uv run macpackager ui
 | `macpackager/download.py` | An installer from a link: `check_url` (https only), `fetch` (download into a folder, redirects checked one by one, name and type from the server or the file's own bytes, sha256) → `Download`/`record()`, `probe` (what the link serves now, no download), `unchanged` (against the record of the last download); `.zip` is accepted like `.dmg` and `.pkg`; `_open(headers=)` for a conditional request |
 | `macpackager/tracker.py` | Watching for new versions: `fetch_feed`/`parse_appcast`/`newest` (a Sparkle feed → `Found`), `parse_cask`/`fetch_cask` (one entry of the Homebrew cask catalogue), `load_catalogue` (the whole catalogue, slimmed, kept in `~/.config/macpackager/cache/casks.json`, at most once a day, ETag) + `search_terms`/`search_casks` (find the app's entry), `check(project)` (ask the recipe's source, keep the answer in the state file; never raises for a source that can't be read), `due`, `status(project)` (that answer against what the project has now: unchecked / error / available / staged / current / unknown, `get_url`, notes), `summary` (one line for the CLI) |
 | `macpackager/builder.py` | Staging root, extra files, pkg scripts, `pkgbuild` (non-relocatable, root:wheel) → `productbuild`; passthrough; strips quarantine; checks the signing identity |
+| `macpackager/steps.py` | The slow steps of a build with their progress (`ditto`, `pkgbuild`, `assemble`, `copy_file`), `compression_ratio` (estimate from samples), `deliver` (the finished package into `dist/`) |
+| `macpackager/util.py` | `run()` (every command: cancellable, reports the bytes written), `CancelToken`/`check_cancelled`/`no_longer_cancellable`, `bytes_written` (libproc) |
 | `macpackager/project.py` | `recipe.yaml` model and validation; `updates:` → `Project.updates` (`UpdateSource(kind, ref)`: `sparkle` + feed address, or `cask` + token; one source at a time); `intune.scopeTags` → `IntuneSettings.scope_tags` |
 | `macpackager/config.py` | Global config (signing, `identifier_prefix`, `intune`); signing precedence (CLI > recipe > global default); `resolve_intune()` (environment > file); `resolve_projects_dir()` (flag > environment > file > `./projects`) |
 | `macpackager/scaffold.py` | New projects: `inspect_installer` (detect + suggest), `create_project` (commented template, YAML-safe), `suggested_prefix` |
@@ -270,6 +275,15 @@ logic in the API layer.
 - **`BundleIsRelocatable = false`**, and intermediate folders are forced to 755 so a
   restrictive umask can't break `/Applications` or `/Library`.
 - **Vendor pkg with no added files or scripts → passthrough, never re-signed.**
+- **Apple's packaging tools report no progress, and their temporary files can't be watched**
+  (unlinked, or in a folder that can't be listed; `TMPDIR` is ignored). A build step is followed
+  by the bytes its process has written (`util.bytes_written`), against an estimate of the total.
+- **A stopped `pkgbuild` leaves its half-compressed payload** in the system's temporary folder,
+  gigabytes for a big app: `util._stop` looks up that folder before it ends the process.
+  Commands run in their own process group, so that a Ctrl+C in the terminal goes that way too.
+- **Mounting and unmounting a disk image are not cancelled half-way** (`interruptible=False`).
+- **A publish can be cancelled only until `no_longer_cancellable()`**, right before the first
+  change in Intune. New steps that change something there belong after it.
 - **`/assign` replaces all assignments.** The recipe is the source of truth, also when its list
   is empty (below).
 - **The recipe template uses `files:` and `assignments:` without `[]`.** With `[]`,
@@ -471,7 +485,7 @@ logic in the API layer.
    local branches `feature/web-ui`, `feature/m5-polish`, `feature/import-from-intune`,
    `feature/phase2-update`, `feature/publish-removes` and `feature/cli-confirm-removal`
    (session 7) and `feature/download-source` (session 8) are fully merged and can be deleted.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (303 tests, ~60 s; the
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (317 tests, ~70 s; the
    `HTTP Request:` lines in between are httpx's log, not failures).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`

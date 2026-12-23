@@ -130,10 +130,12 @@ class AuthService:
 
         return self.jobs.submit("signin", "Sign in to Microsoft", run)
 
-    def cancel_signin(self) -> None:
-        """Stop waiting for the user: the job that asked for the sign-in fails."""
+    def cancel_signin(self, queued: bool = True) -> None:
+        """Stop waiting for the user: the job that asked for the sign-in fails.
+
+        queued: also drop sign-in jobs that have not started yet."""
         for job in self.jobs.list():
-            if job.kind == "signin" and job.status == "queued":
+            if queued and job.kind == "signin" and job.status == "queued":
                 self._cancelled.add(job.id)
         if self._provider is not None and hasattr(self._provider, "cancel_interactive"):
             self._provider.cancel_interactive()

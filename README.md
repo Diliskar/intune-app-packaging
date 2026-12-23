@@ -433,7 +433,10 @@ else the *Projects folder* setting, else `./projects` (see
   that was never uploaded).
 - **Project view:** source, payload, scripts, Intune settings, assignments and builds, plus
   the live state of the app in Intune when signed in. **Build** and **Publish** run as jobs;
-  the Activity panel shows the log, the build/publish stages and upload progress. The
+  the Activity panel shows the log, the build/publish stages and a progress bar for each slow
+  step (copying, compressing, assembling, encrypting, uploading). **Cancel** there stops a build
+  at any time, and a publish until it starts to change Intune. The package of an earlier build
+  stays in `dist/` until a new one is complete. The
   *Builds & uploads* card lists every package uploaded from the project.
 - **Publish** first opens a preview and changes nothing until you confirm it there: what
   happens to the package (new app, new version with the version change, or untouched), which
@@ -482,7 +485,7 @@ else the *Projects folder* setting, else `./projects` (see
 It only listens on localhost. The printed link contains a one-time token for this run;
 other browser tabs or websites can't use the API without it. After updating macpackager,
 restart `macpackager ui`; the page shows a banner if the running server is older than it.
-Ctrl+C while a job is running lets that job finish before the server exits.
+Ctrl+C while a job is running lets that job finish before the server exits; cancel the job first to stop it.
 
 When something goes wrong, the page says what:
 
