@@ -14,7 +14,7 @@ import yaml
 
 from .util import PackagingError
 
-VALID_INTENTS = {"required", "available", "uninstall"}
+VALID_INTENTS = {"required", "available"}   # Intune has no uninstall assignment for macOS apps (PKG)
 ICON_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
 
@@ -27,7 +27,7 @@ class FileItem:
 
 @dataclass
 class Assignment:
-    intent: str  # required | available | uninstall
+    intent: str  # required | available
     target: str  # group object id, group display name, "allDevices" or "allUsers"
     exclude: bool = False
 
@@ -210,6 +210,9 @@ def load_project(recipe: Path) -> Project:
         assignments = []
         for a in it.get("assignments") or []:
             intent = str(a.get("intent", "")).lower()
+            if intent == "uninstall":
+                raise PackagingError("assignment: Intune has no 'uninstall' assignment for macOS apps (PKG), only "
+                                     "required and available: remove it from the recipe")
             if intent not in VALID_INTENTS:
                 raise PackagingError(f"invalid assignment intent '{intent}', use one of {sorted(VALID_INTENTS)}")
             target = a.get("group") or a.get("target")

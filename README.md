@@ -396,7 +396,7 @@ in Intune, and publishing the project unchanged sends Intune the values it alrea
   `macpackager update` (or put the file there, or point `source:` at it) and `publish`
   uploads it as a new version of the same app.
 - **What a recipe can't hold is listed as a warning**, at the import and again at the first
-  publish: assignment filters, the intent `availableWithoutEnrollment`, targets other than
+  publish: assignment filters, the intents `availableWithoutEnrollment` and `uninstall`, targets other than
   groups, All users and All devices, and icons that are neither PNG nor JPEG. This matters
   because publishing replaces all assignments of the app with the recipe's list, also when
   that list is empty: an app whose assignments could not be taken over would lose them all.

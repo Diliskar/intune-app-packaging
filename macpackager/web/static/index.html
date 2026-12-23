@@ -859,7 +859,8 @@
                           <td><select x-model="a.intent">
                             <option value="required">Required</option>
                             <option value="available">Available</option>
-                            <option value="uninstall">Uninstall</option>
+                            <!-- only for a recipe that still has it: Intune has no such assignment for PKG apps -->
+                            <option value="uninstall" disabled :hidden="a.intent !== 'uninstall'">Uninstall (not supported)</option>
                           </select></td>
                           <td class="combo">
                             <input type="text" :value="groupFieldValue(i)" @input="groupInput(i, $event.target.value)"

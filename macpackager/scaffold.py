@@ -58,7 +58,7 @@ intune:
   # postInstallScript: scripts/intune-post.sh
   # scopeTags: ["Berlin"]               # names or ids; left out: the app's tags stay as they are
   assignments:
-  #  - intent: required          # required | available | uninstall
+  #  - intent: required          # required | available
   #    group: "Mac - Pilot"      # group name or object id, or allDevices / allUsers
 """
 

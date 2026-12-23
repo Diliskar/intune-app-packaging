@@ -165,7 +165,7 @@ class ReadAppTest(Base):
                 assignment("available", "allDevicesAssignmentTarget"),
                 assignment("required", "configurationManagerCollectionAssignmentTarget"),
                 assignment("uninstall", "groupAssignmentTarget", G3)]), {G1: "Mac - Pilot"})
-        self.assertEqual([(a.intent, a.target) for a in snap.assignments], [("required", G1), ("uninstall", G3)])
+        self.assertEqual([(a.intent, a.target) for a in snap.assignments], [("required", G1)])
         self.assertEqual((snap.icon, snap.pre_install_script, snap.minimum_os, snap.content_version),
                          (None, None, "13.0", None))
         text = "\n".join(snap.warnings)
@@ -173,9 +173,10 @@ class ReadAppTest(Base):
                      "icon (image/gif)", "'Mac - Pilot' uses an assignment filter (include)",
                      "All users has the intent 'availableWithoutEnrollment'", "available assignment to All devices",
                      "a target of type configurationManagerCollectionAssignmentTarget",
-                     "the 3 left out would be removed from the app"):
+                     f"group {G3} has the intent 'uninstall'",
+                     "the 4 left out would be removed from the app"):
             self.assertIn(part, text)
-        self.assertEqual(len(snap.warnings), 9)
+        self.assertEqual(len(snap.warnings), 10)
 
     def test_nothing_taken_over_would_remove_them_all(self):
         snap = importer.read_app(app(assignments=[assignment("availableWithoutEnrollment", "groupAssignmentTarget", G1)]))

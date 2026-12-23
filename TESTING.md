@@ -349,7 +349,7 @@ Rectangle through **Update…** (all below).
 ## 14. Still open in the tenant
 - [ ] A vendor pkg **with** an added file (re-wrapped; vendor signature is dropped).
 - [ ] A pkg without any `.app` (config-only): what Intune reports as installed.
-- [ ] `uninstall` intent, and `available` to All users / a user group.
+- [ ] `available` to All users / a user group.
 - [ ] An upload over 1 GB (upload-link renewal).
 - [ ] Signing with a real Developer ID Installer certificate.
 - [ ] Before a rollback is built (it is to be decided, PLAN.md section 6): upload an older

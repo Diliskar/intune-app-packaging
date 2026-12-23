@@ -182,8 +182,8 @@ Not yet verified:
 - Detection for a pkg without any `.app` (falls back to the pkg identifier).
 - Signing with a real Developer ID Installer certificate. None was available; the
   logic is tested, the actual `productbuild --sign` call is not.
-- The `uninstall` intent, and an `available` app actually showing up in Company Portal for a
-  user (that Intune accepts the assignments is confirmed).
+- An `available` app actually showing up in Company Portal for a
+  user (that Intune accepts the assignment is confirmed).
 - Projects in a real synced OneDrive/SharePoint folder (OneDrive isn't installed on this Mac).
 
 **Phase 1b (web UI): M0–M5 done. M0–M4 were confirmed by the user in the browser against
@@ -220,7 +220,7 @@ Plan, decisions and milestones: `PLAN.md` section 5.
 
 ```sh
 uv sync
-uv run python -m unittest discover -s tests      # 317 tests, ~70 s, builds real pkgs
+uv run python -m unittest discover -s tests      # 323 tests, ~70 s, builds real pkgs
 uv run macpackager ui
 ```
 
@@ -490,7 +490,7 @@ logic in the API layer.
    local branches `feature/web-ui`, `feature/m5-polish`, `feature/import-from-intune`,
    `feature/phase2-update`, `feature/publish-removes` and `feature/cli-confirm-removal`
    (session 7) and `feature/download-source` (session 8) are fully merged and can be deleted.
-2. `uv sync`, then `uv run python -m unittest discover -s tests` (317 tests, ~70 s; the
+2. `uv sync`, then `uv run python -m unittest discover -s tests` (323 tests, ~70 s; the
    `HTTP Request:` lines in between are httpx's log, not failures).
 3. The user starts the UI with `uv run macpackager ui`. **After backend changes the
    server must be restarted** (static files reload, Python doesn't); bump `API_VERSION`
@@ -789,8 +789,10 @@ Loose ends:
   with an empty list. `dist/` is never cleaned up.
 - Import: the same installer that is already in Intune, put into an imported project, is
   uploaded again by the next Publish (no fingerprint to compare with; harmless, one more
-  content version). Assignment filters are not supported by recipes at all; supporting them
-  would mean a `filter:` key per assignment and passing it through `assignment_body`.
+  content version). Assignment filters are not supported by recipes, on purpose (2026-12-23): the
+  portal offers none for PKG apps. The same goes for the `uninstall` intent (refused), and for
+  uninstall on device removal, iCloud backup and automatic updates (no Graph settings type for
+  `macOSPkgApp`; those belong to LOB/VPP apps).
   Imported recipes hold group ids without the names (the page shows the names live).
   `macOSDmgApp` and `macOSLobApp` are not listed and can't be imported. The user has such
   apps, and decided on 2026-12-20 that this is fine: all apps are migrated once (as new PKG

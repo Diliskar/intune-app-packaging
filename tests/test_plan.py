@@ -72,7 +72,7 @@ class PlanTest(Base):
             r["intune"]["ignoreVersionDetection"] = True
             r["intune"]["owner"] = "IT"
             r["intune"]["assignments"] = [{"intent": "required", "group": G1}, {"intent": "required", "group": G3},
-                                          {"intent": "uninstall", "group": "allUsers"}]
+                                          {"intent": "required", "group": "allUsers"}]
         graph = Graph(names={G1: "Mac - Pilot", G2: "Mac - Kiosk", G3: "Mac - All"})
         project = self.project(graph, edit)
         (project.base_dir / "scripts" / "intune-post.sh").write_bytes(POST + b"\n# more\n")
@@ -86,7 +86,7 @@ class PlanTest(Base):
             "postInstallScript": ("changed", "", "")})
         self.assertEqual(rows(plan), [
             ("keep", "required", "Mac - Pilot", False), ("add", "required", "Mac - All", False),
-            ("add", "uninstall", "All users", False),
+            ("add", "required", "All users", False),
             ("remove", "available", "All users", False), ("remove", "required", "Mac - Kiosk", True)])
         self.assertEqual(plan.assignments[1]["summary"], "1 user")
         text = "\n".join(render(plan))

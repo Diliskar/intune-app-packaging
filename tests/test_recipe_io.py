@@ -36,7 +36,7 @@ intune:
   # appId: <existing Intune app id>     # set to update this app instead of creating one
   # icon: files/icon.png                # defaults to the app icon
   assignments:
-  #  - intent: required          # required | available | uninstall
+  #  - intent: required          # required | available
   #    group: "Mac - Pilot"      # group name or object id, or allDevices / allUsers
 """
 

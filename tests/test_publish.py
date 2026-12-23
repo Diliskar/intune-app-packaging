@@ -420,7 +420,7 @@ class GroupCheckTest(unittest.TestCase):
         self.assertEqual(self.check(A("available", USERS), A("available", USERS, exclude=True))[1].level, "ok")
 
     def test_each_group_is_looked_up_once(self):
-        self.check(A("required", DEVICES), A("uninstall", DEVICES), A("available", "allUsers"))
+        self.check(A("required", DEVICES), A("required", DEVICES, exclude=True), A("available", "allUsers"))
         self.assertEqual(len(self.graph.calls), 2)       # the group and its members
 
     def test_a_lookup_that_fails_is_not_a_verdict(self):

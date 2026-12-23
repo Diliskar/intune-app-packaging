@@ -48,7 +48,7 @@ intune:
   preInstallScript: scripts/intune-pre.sh
   postInstallScript: scripts/intune-post.sh
   assignments:
-    - intent: required          # required | available | uninstall
+    - intent: required          # required | available
       group: "4e8fe112-6d0c-43b4-86fe-fdb8030a37f4"
 """,
     "nulls": """\

@@ -17,6 +17,7 @@ from macpackager.intune.encrypt import decrypt_file, encrypt_file  # noqa: E402
 from macpackager.intune.macos import app_body  # noqa: E402
 from macpackager.project import load_project  # noqa: E402
 from macpackager.sources import open_source  # noqa: E402
+from macpackager.util import PackagingError  # noqa: E402
 
 
 def make_app(parent: Path, name="Demo", bundle_id="com.example.demo", version="1.2.3") -> Path:
@@ -47,6 +48,23 @@ class EncryptionTest(unittest.TestCase):
             self.assertEqual(res.size_encrypted, 48 + (res.size // 16 + 1) * 16)
             decrypt_file(tmp / "a.bin", tmp / "b.pkg", res.file_encryption_info)
             self.assertEqual((tmp / "b.pkg").read_bytes(), src.read_bytes())
+
+
+class AssignmentIntentTest(unittest.TestCase):
+    def load(self, intent):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "recipe.yaml").write_text(
+                "name: X\nidentifier: com.example.x\nversion: \"1.0\"\nsource: x.pkg\nintune:\n  displayName: X\n"
+                f"  assignments:\n    - intent: {intent}\n      group: allUsers\n")
+            return load_project(Path(tmp))
+
+    def test_required_and_available(self):
+        for intent in ("required", "available"):
+            self.assertEqual(self.load(intent).intune.assignments[0].intent, intent)
+
+    def test_uninstall_is_refused_with_the_reason(self):
+        with self.assertRaisesRegex(PackagingError, "no 'uninstall' assignment for macOS apps"):
+            self.load("uninstall")
 
 
 class BuildTest(unittest.TestCase):

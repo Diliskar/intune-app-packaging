@@ -122,7 +122,7 @@ Two kinds of scripts are kept separate on purpose, both in the recipe and later 
    via `renewUpload` on long uploads.
 6. `POST …/files/{f}/commit` with `fileEncryptionInfo`, then poll until `commitFileSuccess`.
 7. `PATCH mobileApps/{id}` with `committedContentVersion`.
-8. `POST mobileApps/{id}/assign` with required/available/uninstall, groups by
+8. `POST mobileApps/{id}/assign` with required/available, groups by
    name or id, `allDevices`/`allUsers` and exclusions. **This replaces all existing
    assignments**, so the recipe is the source of truth.
 
@@ -432,6 +432,8 @@ device install (Rectangle); metadata-only update to an existing app; vendor pkg 
 - [ ] Detection for a pkg **without** an `.app` (config-only). The PoC falls back to
       the pkg identifier as `bundleId`, so confirm what Intune reports.
 - [ ] Which intents (`available`, `uninstall`) the tenant accepts for `macOSPkgApp`.
+      `uninstall`: Intune does not offer it for PKG apps (portal and Microsoft's docs,
+      2026-12-23), so recipes refuse it.
       Found: `available` is rejected for All devices ("Available Intent does not support the
       AllDevices VirtualGroup"); available apps go to users. `available` for a device
       *group* is accepted by `/assign` without an error and without effect (tried in
