@@ -662,9 +662,11 @@ class MacosApiTest(WebBase):
         items = self.client.get("/api/macos/projects").json()
         self.assertEqual([i["name"] for i in items], ["broken", "demo"])
         broken, demo = items
+        d0 = self.client.get("/api/macos/projects/demo").json()["recipe"]
         self.assertEqual(broken["status"], "error")
         self.assertIn("invalid recipe", broken["message"])
         self.assertEqual((demo["status"], demo["display_name"], demo["app_id"]), ("new", "Demo App", None))
+        self.assertEqual((demo["publisher"], demo["identifier"]), (d0["intune"]["publisher"], d0["identifier"]))
 
         d = self.client.get("/api/macos/projects/demo").json()
         self.assertEqual(d["recipe"]["intune"]["assignments"][0]["group"], GROUP)

@@ -210,6 +210,8 @@ def list_projects(ctx: WebContext = Depends(get_ctx)):
         items.append({
             **item,
             "display_name": project.intune.display_name if project.intune else project.name,
+            "publisher": project.intune.publisher if project.intune else None,
+            "identifier": project.identifier,
             "app_id": project.intune.app_id if project.intune else None,
             "version": state.get("version"),
             "updated": state.get("updated"),

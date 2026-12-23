@@ -9,9 +9,23 @@ const MACOS_STATUS = {
   error: { label: "Problem", cls: "err" },
 };
 
+// The projects that match a search: every word has to be in the name, folder, publisher or package identifier.
+function macosSearch(projects, text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  return projects.filter((p) => {
+    const hay = [p.display_name, p.name, p.publisher, p.identifier].filter(Boolean).join("\n").toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
 function macosView() {
   return {
     projects: [],
+    search: "",           // the search field of the sidebar
+    // "All apps": the projects as cards in the content area. It stays set behind the wizard and the
+    // import, so cancelling those leads back to it; opening a project ends it.
+    catalogue: false,
+    catalogueSearch: "",  // its own search field; kept while a project is open
     loading: true,
     selected: null,       // project name
     detail: null,
@@ -74,10 +88,15 @@ function macosView() {
 
     async init() {
       await this.loadProjects();
-      let saved = null;
-      try { saved = localStorage.getItem("macpkg.macos.project"); } catch { /* ignore */ }
+      let saved = null, catalogue = false;
+      try {
+        saved = localStorage.getItem("macpkg.macos.project");
+        catalogue = localStorage.getItem("macpkg.macos.catalogue") === "1";
+      } catch { /* ignore */ }
       const first = this.projects.find((p) => p.name === saved) || this.projects[0];
-      if (first) await this.open(first.name);
+      const opened = first ? this.open(first.name) : null;
+      if (catalogue) this.setCatalogue(true);       // the page was left there; the project waits behind it
+      await opened;
       bus.addEventListener("job-finished", (ev) => this.onJobFinished(ev.detail));
       bus.addEventListener("auth-changed", (ev) => this.onAuthChanged(ev.detail));
       bus.addEventListener("projects-dir-changed", () => this.onProjectsDirChanged());
@@ -103,9 +122,35 @@ function macosView() {
       if (again && signedIn && this.detail && !this.flow && !this.editing) this.publish();
     },
 
+    // -- search and the catalogue ("All apps") -----------------------------------------
+    get sidebarProjects() { return macosSearch(this.projects, this.search); },
+    get catalogueProjects() {
+      return macosSearch(this.projects, this.catalogueSearch)
+        .sort((a, b) => a.display_name.localeCompare(b.display_name, undefined, { sensitivity: "base", numeric: true }));
+    },
+    get catalogueShown() { return this.catalogue && !this.wizard && !this.importer && !this.updater; },
+    setCatalogue(on) {
+      this.catalogue = on;
+      try {
+        if (on) localStorage.setItem("macpkg.macos.catalogue", "1");
+        else localStorage.removeItem("macpkg.macos.catalogue");
+      } catch { /* ignore */ }
+    },
+    toggleCatalogue() {
+      if (this.catalogueShown) return this.setCatalogue(false);
+      if (this.editing && this.dirty && !confirm("Discard unsaved changes?")) return;
+      this.editing = false;
+      this.draft = null;
+      this.cancelWizard();
+      this.importer = null;
+      this.cancelUpdate();
+      this.setCatalogue(true);
+    },
+
     // Settings switched to another projects folder: nothing on screen belongs to it.
     async onProjectsDirChanged() {
       this.cancelUpdate();
+      this.search = this.catalogueSearch = "";
       Object.assign(this, { editing: false, wizard: null, importer: null, selected: null, detail: null, detailError: null,
                             script: null, intune: null, intuneError: null, projects: [], loading: true });
       await this.loadProjects();
@@ -130,6 +175,7 @@ function macosView() {
       this.wizard = null;
       this.importer = null;
       this.cancelUpdate();
+      this.setCatalogue(false);
       this.selected = name;
       this.script = null;
       this.showYaml = false;
@@ -337,8 +383,8 @@ function macosView() {
     },
 
     // -- derived ---------------------------------------------------------------------
-    // The wizard, the import or an update has the content area: the open project is not shown.
-    get flow() { return !!(this.wizard || this.importer || this.updater); },
+    // The wizard, the import, an update or the catalogue has the content area: the open project is not shown.
+    get flow() { return !!(this.wizard || this.importer || this.updater || this.catalogue); },
     get recipe() { return this.detail?.recipe || {}; },
     // Nothing was built, inspected or uploaded here yet (a recipe written by hand, an import):
     // a missing installer is then one to get for the first time.
@@ -741,7 +787,9 @@ function macosView() {
     // A project the server has just made (wizard, import): list it and show it.
     async showCreated(detail) {
       await this.loadProjects();
+      this.setCatalogue(false);
       this.selected = detail.name;
+      if (!this.sidebarProjects.some((p) => p.name === detail.name)) this.search = "";    // or the list would hide it
       try { localStorage.setItem("macpkg.macos.project", detail.name); } catch { /* ignore */ }
       Object.assign(this, { detail, detailError: null, iconBust: Date.now(), script: null, showYaml: false,
                             forceUpload: false, sign: "default" });

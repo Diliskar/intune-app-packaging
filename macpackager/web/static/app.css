@@ -96,7 +96,11 @@ select { font: inherit; color: var(--text); background: var(--surface); border: 
 .platform-placeholder { margin: 16px; align-self: start; }
 .sidebar { border-right: 1px solid var(--border); background: var(--surface-2); padding: 12px 8px; overflow: auto; display: flex; flex-direction: column; }
 .sidebar code { overflow-wrap: anywhere; }
-.sidebar-head { display: flex; justify-content: space-between; align-items: center; padding: 0 8px 8px; }
+/* Stays in view while a long list scrolls (the negative offset covers the sidebar's own padding). */
+.sidebar-top { position: sticky; top: -12px; z-index: 1; background: var(--surface-2); margin-top: -12px; padding: 12px 8px 8px; }
+.sidebar-head { display: flex; gap: 6px; align-items: center; padding-bottom: 8px; }
+.sidebar-head button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.no-match { margin: 0; padding: 4px 8px; }
 .projects { list-style: none; margin: 0; padding: 0; flex: 1; }
 .project {
   width: 100%; display: flex; align-items: center; gap: 10px; text-align: left;
@@ -110,6 +114,15 @@ select { font: inherit; color: var(--text); background: var(--surface); border: 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); flex: none; }
 .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.err { background: var(--err); }
 .new-package { margin: 8px; }
+
+/* all apps */
+.catalogue-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 14px; }
+.catalogue-head input { margin-left: auto; flex: 0 1 380px; min-width: 200px; width: auto; }
+.catalogue-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+.app-card { display: flex; flex-direction: column; justify-content: space-between; gap: 12px; text-align: left; border-radius: 10px; padding: 14px 16px; }
+.app-card-head { display: flex; gap: 12px; align-items: center; }
+.app-card-name { font-weight: 600; overflow-wrap: anywhere; }
+.app-card-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .new-package.import { margin-top: 0; }
 .import-apps .row { margin-bottom: 8px; }
 .import-details { grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr); }
@@ -217,7 +230,7 @@ dd { margin: 0; min-width: 0; }
 }
 
 /* ---------- editing (M3) ---------- */
-input[type="text"], input[type="url"], textarea {
+input[type="text"], input[type="url"], input[type="search"], textarea {
   font: inherit; color: var(--text); background: var(--surface); width: 100%;
   border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px;
 }

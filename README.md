@@ -431,6 +431,12 @@ else the *Projects folder* setting, else `./projects` (see
   package) or installer missing (Publish still updates metadata and assignments), grey = not
   published yet, red = a problem (e.g. invalid recipe, or a missing installer for an app
   that was never uploaded).
+- **Search** above the project list finds projects by name, folder, publisher or package identifier; with
+  several words, all of them have to match.
+- **All apps** (above the project list) shows every project as a card in the main area, with icon,
+  publisher, version, status and any newer version found. It has a search field of its own. A click
+  opens the project; **All apps** again goes back to the one that was open. The page remembers the
+  view when it is reloaded.
 - **Project view:** source, payload, scripts, Intune settings, assignments and builds, plus
   the live state of the app in Intune when signed in. **Build** and **Publish** run as jobs;
   the Activity panel shows the log, the build/publish stages and a progress bar for each slow

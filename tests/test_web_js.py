@@ -585,6 +585,77 @@ const settle = async () => {{ for (let i = 0; i < 50; i++) await null; }};
 # A browser's network for the real api.js: fetch answers from `routes`, or fails while `net.down`;
 # EventSource objects are kept in `sources` so a test can interrupt them.
 @unittest.skipUnless(JSC.exists(), "JavaScriptCore (jsc) not available")
+class CatalogueViewTest(unittest.TestCase):
+    """The search in the sidebar and the catalogue ("All apps")."""
+
+    DETAIL = MacosViewTest.DETAIL
+    run_js = MacosViewTest.run_js
+
+    SETUP = """
+  view.loadLive = () => {};
+  view.projects = [{ name: "zz-chrome", display_name: "Google Chrome", publisher: "Google LLC", identifier: "com.contoso.pkg.chrome" },
+                   { name: "demo", display_name: "Demo", publisher: "Example", identifier: "com.x.demo" },
+                   { name: "broken", display_name: "broken", status: "error" }];
+  const names = (list) => list.map((p) => p.name);
+"""
+
+    def test_search(self):
+        r = self.run_js(self.SETUP + """
+  const find = (text) => { view.search = text; return names(view.sidebarProjects); };
+  const out = { empty: find("  "), name: find("CHROME"), words: find("llc goo"), id: find("com.x."), folder: find("brok"), none: find("chrome demo") };
+  view.search = "chrome";
+  out.separate = names(view.catalogueProjects);
+  view.catalogueSearch = "example";
+  out.catalogue = names(view.catalogueProjects);
+  out.untouched = names(view.projects);
+  return out;
+""")
+        self.assertEqual(r, {"empty": ["zz-chrome", "demo", "broken"], "name": ["zz-chrome"], "words": ["zz-chrome"],
+                             "id": ["demo"], "folder": ["broken"], "none": [],
+                             "separate": ["broken", "demo", "zz-chrome"], "catalogue": ["demo"],
+                             "untouched": ["zz-chrome", "demo", "broken"]})
+
+    def test_open_and_close(self):
+        r = self.run_js(self.SETUP + """
+  const shown = () => [view.catalogueShown, view.flow];
+  const out = [shown()];
+  view.toggleCatalogue(); out.push(shown());
+  view.newPackage(); out.push(shown());            // the wizard is in front...
+  view.cancelWizard(); out.push(shown());          // ...and leads back
+  view.newPackage(); view.toggleCatalogue();       // "All apps" during the wizard: ends it
+  out.push([...shown(), view.wizard]);
+  await view.open("demo"); out.push([...shown(), view.selected]);     // also for the project that was open before
+  view.toggleCatalogue(); view.toggleCatalogue(); out.push(shown());
+  return out;
+""")
+        self.assertEqual(r, [[False, False], [True, True], [False, True], [True, True], [True, True, None],
+                             [False, False, "demo"], [False, False]])
+
+    def test_unsaved_changes_are_asked_about(self):
+        r = self.run_js(self.SETUP + """
+  confirmAnswer = false;
+  Object.defineProperty(view, "dirty", { value: true });
+  view.editing = true;
+  view.toggleCatalogue();
+  const refused = [view.catalogue, view.editing];
+  confirmAnswer = true;
+  view.toggleCatalogue();
+  return { refused, agreed: [view.catalogue, view.editing] };
+""")
+        self.assertEqual(r, {"refused": [False, True], "agreed": [True, False]})
+
+    def test_a_new_project_is_not_hidden_by_the_search(self):
+        r = self.run_js(self.SETUP + """
+  api.get = async () => view.projects;
+  view.search = "chrome"; view.catalogue = true;
+  await view.showCreated({ name: "zz-chrome" });
+  const kept = [view.search, view.catalogue];
+  await view.showCreated({ name: "demo" });
+  return { kept, cleared: view.search };
+""")
+        self.assertEqual(r, {"kept": ["chrome", False], "cleared": ""})
+
+
 class ImportViewTest(unittest.TestCase):
     """Import from Intune in the macOS view: app list, preview, project."""
 

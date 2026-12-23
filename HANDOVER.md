@@ -54,6 +54,11 @@ changed by id, then the app deleted with **Delete…** in the page (TESTING.md s
 Session 11 (2026-12-23) built **progress bars for the build** and **Cancel** for builds (user's
 requests), merged into `main` (from `feature/build-progress-and-cancel`). Confirmed by unit tests, on the command line with
 a 1.2 GB app, and in headless Chrome; not tried with a real publish to the tenant.
+After that, on the user's request, **a search field above the project list** and **All apps** (the
+projects as cards in the content area, with a search of its own) were added, merged
+into `main` (from `feature/catalogue-and-search`). `catalogue` in `macos.js` counts as a `flow`, and stays set behind the
+wizard and the import so that cancelling them leads back to it. The list API gained `publisher`
+and `identifier` (API version 15). Confirmed by unit tests and in headless Chrome.
 **Next: the user's look at sessions 9 and 10, their own projects watched for real (see "Next", item 0),
 and the remaining tenant checks.**
 

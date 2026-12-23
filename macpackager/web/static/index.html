@@ -94,9 +94,15 @@
   <template x-if="platform === 'macos'">
     <div class="platform" x-data="macosView()">
       <aside class="sidebar">
-        <div class="sidebar-head">
-          <h2>Projects</h2>
-          <button class="small" @click="loadProjects()" title="Refresh">↻</button>
+        <div class="sidebar-top">
+          <div class="sidebar-head">
+            <h2>Projects</h2>
+            <button class="small push" x-show="projects.length > 0" :aria-pressed="catalogueShown ? 'true' : 'false'" @click="toggleCatalogue()"
+                    :title="catalogueShown ? 'Back to the open project' : 'Show all apps as a catalogue'">All apps</button>
+            <button class="small" @click="loadProjects()" title="Refresh">↻</button>
+          </div>
+          <input type="search" x-show="projects.length > 0" x-model="search" placeholder="Search" aria-label="Search projects"
+                 title="Name, folder, publisher or package identifier">
         </div>
         <p class="muted small" x-show="!loading && !projects.length && info?.projects_dir_exists !== false">
           No projects in <code x-text="info?.projects_dir"></code> yet.
@@ -105,8 +111,9 @@
           The projects folder <code x-text="info?.projects_dir"></code> was not found. If it is a synced folder or
           a volume, check that it is available; otherwise choose another one in Settings.
         </p>
+        <p class="muted small no-match" x-show="projects.length > 0 && sidebarProjects.length === 0">No project matches the search.</p>
         <ul class="projects">
-          <template x-for="p in projects" :key="p.name">
+          <template x-for="p in sidebarProjects" :key="p.name">
             <li>
               <button class="project" :class="{ active: selected === p.name && !flow }" @click="open(p.name)">
                 <span class="project-icon">
@@ -128,6 +135,41 @@
       </aside>
 
       <section class="content">
+        <!-- ======================= all apps (catalogue) ======================= -->
+        <template x-if="catalogueShown">
+          <div class="catalogue">
+            <div class="catalogue-head">
+              <h1>All apps</h1>
+              <span class="muted small" x-text="catalogueSearch.trim() ? catalogueProjects.length + ' of ' + projects.length : projects.length"></span>
+              <input type="search" x-model="catalogueSearch" x-init="$nextTick(() => $el.focus())" aria-label="Search all apps"
+                     placeholder="Search by name, publisher or identifier"
+                     title="Name, folder, publisher or package identifier">
+            </div>
+            <p class="muted" x-show="projects.length > 0 && catalogueProjects.length === 0">No app matches the search.</p>
+            <div class="catalogue-grid">
+              <template x-for="p in catalogueProjects" :key="p.name">
+                <button class="card app-card" @click="open(p.name)">
+                  <span class="app-card-head">
+                    <span class="big-icon">
+                      <img x-show="p.has_icon" :src="p.has_icon ? `/api/macos/projects/${encodeURIComponent(p.name)}/icon` : ''" alt="" loading="lazy">
+                    </span>
+                    <span class="project-main">
+                      <span class="app-card-name" x-text="p.display_name"></span>
+                      <span class="muted small wrap" x-text="p.publisher || p.name"></span>
+                    </span>
+                    <span class="spinner" x-show="p.active_job" title="job running"></span>
+                  </span>
+                  <span class="app-card-foot">
+                    <span class="pill" :class="status(p.status).cls" :title="p.message || ''" x-text="status(p.status).label"></span>
+                    <span class="muted small" x-show="p.version" x-text="'v' + p.version"></span>
+                    <span class="small update-flag" x-show="p.update?.state === 'available'" x-text="'↑ ' + (p.update?.version || '') + ' available'"></span>
+                  </span>
+                </button>
+              </template>
+            </div>
+          </div>
+        </template>
+
         <!-- ======================= import from Intune ======================= -->
         <template x-if="importer">
           <div class="wizard">
