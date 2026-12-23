@@ -290,6 +290,10 @@ next `publish` builds it and uploads it as a new content version of the same app
 - `--copy` puts the installer into the project's `source/` folder instead of referencing it
   where it is. `--remove-old` deletes the previous installer if it is inside the project.
 - Doing the same by hand still works: change `source:` and `publish`.
+- On the Macs, the new version installs by itself: for `required` apps, and since Intune's June 2026
+  release also for `available` apps that were installed from Company Portal (Intune agent 2606.013 or
+  later). Keep `ignoreVersionDetection: false` for that. A copy that a user installed without Company
+  Portal is not updated by an `available` app.
 
 ### An installer from a download link
 

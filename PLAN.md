@@ -410,6 +410,130 @@ and links accept it. Other archives (`.tar.gz`, `.7z`) are not opened.
 - **Delete…** deletes the app in Intune and keeps the project, unlinked. Not built: a delete on the
   command line, and deleting the project folder with the app.
 
+## 6c. Update apps (user's request 2026-12-23, session 12: evaluated and tested, not built)
+
+**Goal.** Apps that update silently in the background, only on Macs that already have them, like
+the "Update" apps Patch My PC (PMPC) deploys on Windows. PMPC has none for macOS: Intune has no
+requirement scripts there, and their feature request is marked "Will not implement". Pckgr offers
+it with an Installomator shell script instead of an app.
+
+**What was tested.** By the user, by hand in the portal of another tenant, on one Mac (macOS 26,
+agent 2611.024) with Rectangle 2.0.5, 2.0.6 and 2.0.7; steps and results in TESTING.md section 18.
+"Log" below means read from that Mac's `IntuneMDMDaemon` log.
+
+### How Intune behaves
+
+1. **An Available app updates by itself once it was installed from Company Portal.** New since
+   service release 2606 (agent 2606.013 or later): upload a new version to the same app, same bundle
+   id. 2.0.7 arrived within 5 minutes, **with the app open**. So for apps people get from Company
+   Portal, what macpackager does today is already the update system, own files included.
+2. **A copy the user installed by hand is not updated that way.** The app was assigned and listed in
+   Company Portal, but the agent's policy list did not contain it at the one check-in that was
+   logged, and it did not update. Microsoft only says "the user already installed the app".
+3. **"Ignore app version" = Yes probably switches this off.** The agent logs "Available app detect
+   only, skipping installation" for the three Available apps that have it, not for the one without.
+4. **The Intune pre-install script works as the missing requirement script.** Exit 1 = this Mac is
+   left alone. A Required app with such a script updated a copy installed by hand (2.0.5 → 2.0.7),
+   did not bring back a deleted app, and updated again when 2.0.5 was put back.
+5. **The script runs before the download (log).** When it says no, nothing is downloaded: 8 runs, no
+   download. Assigning an Update app to many Macs costs no bandwidth on those without the app.
+6. **It is only asked when it matters (log).** The agent first compares the bundle id and version on
+   disk. A Mac with exactly the published version counts as installed and the script does not run,
+   whoever installed it. So only Macs **without the app or with a newer version** show as failed
+   (0x87D3014A, -2016214710, "Pre-install script failed").
+7. **Failures don't use anything up (log).** Each check-in tries 4 times (at once, then after 1, 2
+   and 4 s), and the next check-in starts from the beginning. After 8 failures in two check-ins the
+   update still went through at the third. Not tried over days.
+8. **The agent checks in about every hour** (its configuration says 3600 s; Microsoft: since 2611).
+   *Check status* in Company Portal does it at once; *Sync* in the admin center does not (Microsoft).
+9. **A custom attribute runs at every check-in,** not every 8 hours as Microsoft writes (log: 6 of 6
+   check-ins). Its result follows apps being deleted and added, and the time is updated also when
+   the result stays the same.
+10. **The agent warns about zsh:** "Script advisory on custom attribute policy … [zsh usage]" for
+    `recon.sh`, at every run. It ran correctly all the same. What the warning announces is not known,
+    so scripts that macpackager generates should be plain `/bin/sh`.
+
+Not known: whether a big or always-open app behaves like Rectangle. Others report 0x87D30145 ("The
+app is running and could not be updated") for PKG apps; it did not happen here. A running app
+normally stays on the old version until it is restarted; nothing here restarts it.
+
+### Stage 1: an Update app per project (build this first)
+
+A project can have a second app in Intune, the Update app: the same package, `required`, with a
+generated Intune pre-install script. One publish serves both, so their versions never differ. (Two
+apps that detect the same bundle id with different versions would undo each other's work.)
+It needs no new permission and nothing that runs in the background.
+
+The script is `prototypes/update-apps/update_only.sh` (zsh, tested; to be rewritten for `/bin/sh`):
+exit 1 if the app is not at its place, has another bundle id, has no version, or is not older than the
+package; else exit 0. Cases it was tested with, for the unit tests:
+
+| Installed | Package | Exit |
+|---|---|---|
+| nothing; another bundle id; no version | 2.0.7 | 1 |
+| 2.0.5; 2.0.6; 2.0 | 2.0.7 | 0 |
+| 2.0.7; 2.0.8; 2.1 | 2.0.7 | 1 |
+| 2.0.9 | 2.0.10 | 0 |
+| 2.0.10 | 2.0.9 | 1 |
+| 26261.303.5165.1465 | 26261.303.5170.2 | 0 |
+| 6.3.3-1205 / 6.3.3-1300 | 6.3.3-1300 / 6.3.3-1205 | 0 / 1 |
+
+What the design has to respect:
+- **It is Intune's script (`intune.preInstallScript`), never the pkg's.** Both apps use the same
+  package, and inside it the check would also block first installs from Company Portal.
+- **The version in the script is the one Intune detects** (`BuildResult.primary_bundle.version` and its
+  `install_path`), not the recipe's `version:`. It has to be generated again with every upload.
+- **The Update app always sends `ignoreVersionDetection: false`,** whatever the recipe says for the
+  main app: with `true` an installed app never needs an update.
+- **Only `required`.** `available` makes no sense for it and would offer the app twice.
+- A package without an `.app` has nothing to compare: refuse the Update app for it, in words.
+- A project's own `intune.preInstallScript` has to run after the check, in its own interpreter, and
+  the two together must stay under Intune's 15360 characters. `postInstallScript` applies as well.
+- Two apps mean two uploads and two sets of ids, content versions and fingerprints. The rule "persist
+  each step as soon as it succeeded" (HANDOVER.md) holds for both, and a publish that fails between
+  them must be repairable by publishing again.
+- The publish preview and **Delete…** have to show and handle both apps. The code assumes one app per
+  project in: `project.py`, `recipe_io.py`, `state.py`, `workflow.py`, `plan.py`, `update.py`,
+  `intune/macos.py`, `importer.py`, `cli.py`, `web/api_macos.py`, `platform/macos.js`,
+  `macos-recipe.js` and `index.html`.
+
+Proposed, not decided (ask, or choose and say so): the recipe key, e.g. `intune: updateApp:` with
+`appId`, `displayName` (default "<name> (Update)") and its own `assignments`; whether the Update app
+is skipped when the main app was only published with changed details; a note when an `available` app
+has `ignoreVersionDetection: true` ("probably won't update by itself", see 3).
+
+Apps that update themselves (Chrome, Docker, VS Code): the script never puts an older version back,
+but Macs that are ahead of the package show as failed. Better left without an Update app.
+
+### Stage 2: groups that fill themselves (later)
+
+Makes the reports clean: no failed Macs that never had the app.
+- **Decided (user, 2026-12-23): a group holds only the Macs whose version is older than the published
+  one,** not all Macs that have the app. Otherwise an app that a user deleted on purpose would come
+  back, and the groups only grow. The check of stage 1 stays in place for the time between two syncs.
+- **Where the versions come from:** a custom attribute (`prototypes/update-apps/recon.sh`), read
+  through Graph (`read_recon.py`: all Macs, one with `--device`, or `--app`). Intune's own *Discovered
+  apps* is refreshed every 7 days on Macs and has no bundle id in Graph. The output starts with the
+  number of apps, so a list that was cut off (20 KB limit) can be told from a complete one.
+- **Entra's dynamic groups can't do it:** no rule for installed apps. macpackager has to add and remove
+  members. The results name the Mac only; `managedDevices` gives its `azureADDeviceId`, and a group
+  member is the Entra device *object*, which has to be looked up by that id.
+- **Permissions:** today's sign-in gets 403 on both sources. Needed: `DeviceManagementScripts.ReadWrite.All`
+  (`Read.All` is enough if the attribute is created by hand), `DeviceManagementManagedDevices.Read.All`,
+  `GroupMember.ReadWrite.All` and `Device.Read.All`; without a signed-in user Microsoft asks for
+  `Device.ReadWrite.All` instead. `GroupMember.ReadWrite.All` is not limited to macpackager's groups.
+- **Privacy:** without a `TRACKED` list `recon.sh` reports every non-Apple app, also from users' own
+  folders. For real use, only the apps that are managed here.
+- **Rules for a sync:** a Mac with an old, failed or cut-off result keeps its place; never empty a
+  group because a request failed.
+- **Open, for the user:** where it runs (a scheduled job on an always-on Mac, or the hosted version)
+  and who creates the groups.
+
+Sources: Microsoft Learn (What's new 2606 and 2611, *Add an unmanaged macOS PKG app*, *Use shell scripts
+on macOS*, *Discovered apps*, *Rules for dynamic membership groups*, Graph *Add members*); the Tech
+Community article on pre-install and post-install scripts; PMPC's FAQ on UpdateOnly apps for macOS and
+idea PATCHMYPC-I-7152; Pckgr's documentation on macOS repositories.
+
 ## 7. Roadmap
 
 | Phase | Scope |
@@ -419,6 +543,7 @@ and links accept it. Other archives (`.tar.gz`, `.7z`) are not opened.
 | 2 | Import from Intune, publish preview, guided update, upload history (all done); rollback to be decided. |
 | 2a | Installer from a download link, update tracker (automatic checks while the page is open, updates approved by hand; the app's feed or the Homebrew cask catalogue), `.zip` installers: all done (section 6a). |
 | 2b | Scope tags in recipes (optional), **Delete…** for an app in Intune: done (section 6b). |
+| 2c | Update apps: evaluated and tested by hand (section 6c). Stage 1, an Update app per project, is next; stage 2, groups that fill themselves, later. |
 | 3 | Notarisation, shellcheck, script template library, categories, batch "update all". |
 | 4 | Windows: same recipe model, IntuneWinAppUtil-equivalent packaging, `win32LobApp` upload. |
 

@@ -349,7 +349,8 @@ Rectangle through **Update…** (all below).
 ## 14. Still open in the tenant
 - [ ] A vendor pkg **with** an added file (re-wrapped; vendor signature is dropped).
 - [ ] A pkg without any `.app` (config-only): what Intune reports as installed.
-- [ ] `available` to All users / a user group.
+- [ ] `available` to All users / a user group, published from macpackager. (An Available app made by hand
+      in the portal shows up in Company Portal, installs and updates: section 18.)
 - [ ] An upload over 1 GB (upload-link renewal).
 - [ ] Signing with a real Developer ID Installer certificate.
 - [ ] Before a rollback is built (it is to be decided, PLAN.md section 6): upload an older
@@ -433,6 +434,29 @@ no assignments). Reading the list of tags answers 403 there (permission not gran
 - [ ] `DeviceManagementRBAC.Read.All` granted, signed in again: the names appear in the editor.
 - [x] Tenant: that app deleted with **Delete…** in the page (real server and sign-in); the other
       three apps unchanged, the project *Not published*, the preview says *create*.
+
+## 18. Update apps (session 12: tried by hand, nothing built yet)
+
+Done by the user on 2026-12-23 in the portal of another tenant, on one enrolled Mac with agent 2611.024;
+the log was read afterwards. Packages: Rectangle 2.0.5, 2.0.6 and 2.0.7, built with macpackager, with one
+added file that switches off Rectangle's own updater. What it means: PLAN.md section 6c.
+- [x] Available, installed from Company Portal (2.0.6), then 2.0.7 uploaded to the same app: updated within
+      5 minutes, with Rectangle open. `pkgutil --pkg-info` shows 2.0.7, so it came from the package.
+- [x] Available, but 2.0.5 installed by hand from the vendor's dmg: **not** updated to 2.0.6.
+- [x] Custom attribute (`prototypes/update-apps/recon.sh`), read with `read_recon.py`: the 18 apps and their
+      versions are right. Rectangle deleted and Spotify installed: both in the next result. *Check
+      status* in Company Portal triggers a run.
+- [x] Update app (`required`, 2.0.7, `update_only.sh` as Intune pre-install script; the Available app
+      unassigned first):
+      A. 2.0.5 installed by hand → 2.0.7.
+      B. Rectangle deleted → stays away. Log: 4 tries per check-in, no download, "Pre-install script
+         failed" (-2016214710).
+      C. 2.0.5 installed by hand again → 2.0.7, at the first check-in after 8 failed tries.
+- [ ] A big app and one that is always open (Slack, Zoom, Teams).
+- [ ] A Mac on which the check has said no for days, then gets an old version of the app.
+- [ ] Main app and Update app assigned to the same Mac at the same time.
+- [ ] Whether the user sees a notification (not noted in the tests).
+- [ ] Which version is running after an update of an open app (`ps -o lstart= -p "$(pgrep -x <app>)"`).
 
 ## If something fails
 Re-run the step with `-v` (CLI) or copy the Activity panel (web UI) and send the full output. The Graph error code and message

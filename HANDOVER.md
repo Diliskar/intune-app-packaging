@@ -1,7 +1,7 @@
 # Handover — macpackager
 
-Status after session 9 (2026-12-21; the paragraphs below are of session 6, what sessions 7
-to 9 added is marked as such further down). Read this first, then `PLAN.md`
+Status after session 12 (2026-12-23; the paragraphs below are of session 6, what sessions 7
+to 12 added is marked as such further down). Read this first, then `PLAN.md`
 (design and roadmap, web UI in section 5, phase 2 in section 6) and `README.md` (setup and usage).
 
 Session 1 built the engine and CLI (phase 1a). Session 2 built the local web UI
@@ -59,8 +59,12 @@ projects as cards in the content area, with a search of its own) were added, mer
 into `main` (from `feature/catalogue-and-search`). `catalogue` in `macos.js` counts as a `flow`, and stays set behind the
 wizard and the import so that cancelling them leads back to it. The list API gained `publisher`
 and `identifier` (API version 15). Confirmed by unit tests and in headless Chrome.
-**Next: the user's look at sessions 9 and 10, their own projects watched for real (see "Next", item 0),
-and the remaining tenant checks.**
+Session 12 (2026-12-23, the same day) built nothing. It evaluated **Update apps**: apps that update silently, only on
+Macs that already have them. The user tried it by hand in another tenant, and it works: PLAN.md section 6c (how
+Intune behaves, the design, what is decided), TESTING.md section 18 (the tests), `prototypes/update-apps/` (the
+scripts that were used).
+**Next: build stage 1 of Update apps (see "Next", first item).** After that the user's look at sessions 9 and
+10, their own projects watched for real (item 0), and the remaining tenant checks.
 
 ## What this is
 
@@ -182,8 +186,8 @@ Not yet verified:
 - Detection for a pkg without any `.app` (falls back to the pkg identifier).
 - Signing with a real Developer ID Installer certificate. None was available; the
   logic is tested, the actual `productbuild --sign` call is not.
-- An `available` app actually showing up in Company Portal for a
-  user (that Intune accepts the assignment is confirmed).
+- An `available` app published from macpackager showing up in Company Portal for a user (that Intune
+  accepts the assignment is confirmed; one made by hand in the portal shows up, session 12).
 - Projects in a real synced OneDrive/SharePoint folder (OneDrive isn't installed on this Mac).
 
 **Phase 1b (web UI): M0–M5 done. M0–M4 were confirmed by the user in the browser against
@@ -673,6 +677,20 @@ Alpine pitfalls hit in this session (keep in mind):
 
 ## Next
 
+- **Build stage 1 of Update apps** (the user, 2026-12-23: a new session builds it). Read PLAN.md section 6c
+  first: the facts there come from the agent's log and differ from Microsoft's docs in places. In short:
+  an optional second Intune app per project with the same package, `required`, and a generated Intune
+  pre-install script that only lets it update an older copy.
+  - Settle first, with the user: the recipe key and where the switch sits in the page (6c, "Proposed, not
+    decided").
+  - The hard part is not the script but that one project has two apps from then on: state, preview,
+    publish, Delete… and import all assume one (list in 6c).
+  - `prototypes/update-apps/` is reference, not shipped code: `update_only.sh` (the check), `recon.sh`
+    and `read_recon.py` (stage 2). They are zsh and Python; the generated script should be `/bin/sh`.
+  - Not part of it: stage 2 (groups that fill themselves). It needs the user's answers on where it runs
+    and on the permissions.
+  - The user tests in another tenant than the configured one, deploys there by hand, and wants recipes
+    and scripts in full in the chat.
 - **Session 10, open:** the user's own look; the permission `DeviceManagementRBAC.Read.All`, if
   they want names (untried, TESTING.md section 17). Not built: a delete on
   the command line, and deleting the project folder along with the app (the user asked for a
